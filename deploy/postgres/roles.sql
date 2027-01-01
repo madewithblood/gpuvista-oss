@@ -10,8 +10,9 @@ GRANT CONNECT ON DATABASE gpuvista TO gpuvista_migrator, gpuvista_web, gpuvista_
 GRANT pg_read_all_data TO gpuvista_backup;
 \connect gpuvista
 -- Phase 6 search indexes require pg_trgm (trusted extension; run as superuser/admin).
+SET ROLE gpuvista_migrator;
 CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;
-ALTER EXTENSION pg_trgm OWNER TO gpuvista_migrator;
+RESET ROLE;
 ALTER SCHEMA public OWNER TO gpuvista_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO gpuvista_web, gpuvista_scheduler, gpuvista_backup;
