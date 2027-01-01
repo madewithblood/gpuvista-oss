@@ -2,7 +2,7 @@
 
 See the planning notes in the repository issues/milestones. High-level direction:
 
-## v0.1 — Self-hostable release
+## v0.1 — Self-hostable release (released 2027-01-01)
 - Apache-2.0 license, notices, trademark policy, DCO, public docs and community templates
 - One-command Docker Compose self-host stack (Postgres + web + scheduler), demo mode, optional HTML sidecar, keyed providers opt-in
 - Multi-arch container images, SBOM and CI
