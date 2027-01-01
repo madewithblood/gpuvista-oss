@@ -8,4 +8,4 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   -v web_password="$GPUVISTA_WEB_PASSWORD" \
   -v scheduler_password="$GPUVISTA_SCHEDULER_PASSWORD" \
   -v backup_password="$GPUVISTA_BACKUP_PASSWORD" \
-  -f /docker-entrypoint-initdb.d/roles.sql
+  -f /opt/gpuvista/roles.sql
