@@ -122,13 +122,22 @@ jobs:
         with:
           name: gpuvista-sbom
           path: gpuvista-sbom.spdx.json
-  image:
+  image-build:
     needs: [blood, smoke, selfhost, security]
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -136,6 +145,44 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare digest directory
+        run: mkdir -p /tmp/digests
+      - name: Build and push image by digest (${{ matrix.platform }})
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/madewithblood/gpuvista-oss,push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.source=https://github.com/madewithblood/gpuvista-oss
+      - name: Export digest
+        run: echo "${DIGEST}" > /tmp/digests/digest-${{ matrix.name }}
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.name }}
+          path: /tmp/digests/digest-${{ matrix.name }}
+          retention-days: 1
+  image-merge:
+    needs: image-build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -145,23 +192,22 @@ jobs:
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=sha,format=long
-      - name: Build and push multi-arch image
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Create multi-arch manifest
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create $(jq -r '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf 'ghcr.io/madewithblood/gpuvista-oss@sha256:%s ' *)
+        env:
+          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
       - name: Trivy image scan
         run: |
-          docker run --rm aquasec/trivy:latest image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-            ghcr.io/madewithblood/gpuvista-oss@${{ steps.build.outputs.digest }}
+          TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
+          docker run --rm aquasec/trivy:latest image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$TAG"
       - name: Image SBOM (CycloneDX JSON)
         run: |
+          TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v syft-cache:/root/.cache/syft anchore/syft:latest \
-            ghcr.io/madewithblood/gpuvista-oss@${{ steps.build.outputs.digest }} -o cyclonedx-json > gpuvista-image-sbom.cdx.json
+            "$TAG" -o cyclonedx-json > gpuvista-image-sbom.cdx.json
       - uses: actions/upload-artifact@v4
         with:
           name: gpuvista-image-sbom
