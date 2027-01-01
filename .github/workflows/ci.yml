@@ -93,6 +93,18 @@ jobs:
           curl -fsS http://127.0.0.1:18081/v1/health | grep -q '"providers":87'
           curl -fsS http://127.0.0.1:18081/v1/offers?limit=5 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)>=1, d'
           curl -fsS http://127.0.0.1:18081/health/ready
+      - name: Backup and restore smoke
+        run: |
+          mkdir -p backups
+          sh scripts/backup-db.sh "$PWD/backups"
+          test -s "$(ls backups/gpuvista-*.dump | head -1)"
+          sh scripts/restore-db.sh "$(ls backups/gpuvista-*.dump | head -1)"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18081/health/ready >/tmp/ready2.json 2>/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18081/health/ready | grep -q '"schema_version":4'
+          curl -fsS http://127.0.0.1:18081/v1/offers?limit=5 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)>=1, d'
       - name: Stop stack
         if: always()
         run: docker compose --profile html down -v
