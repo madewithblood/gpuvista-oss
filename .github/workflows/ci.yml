@@ -207,8 +207,11 @@ jobs:
       - name: Create multi-arch manifest
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create $(jq -r '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'ghcr.io/madewithblood/gpuvista-oss@sha256:%s ' *)
+          sources=""
+          for f in *; do
+            sources="$sources ghcr.io/madewithblood/gpuvista-oss@$(cat "$f")"
+          done
+          docker buildx imagetools create $(jq -r '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") $sources
         env:
           DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
       - name: Trivy image scan
