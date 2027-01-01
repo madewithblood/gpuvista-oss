@@ -214,10 +214,15 @@ jobs:
           docker buildx imagetools create $(jq -r '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") $sources
         env:
           DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
+      - name: Pull merged image
+        run: |
+          TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
+          docker pull "$TAG"
       - name: Trivy image scan
         run: |
           TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
-          docker run --rm aquasec/trivy:latest image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$TAG"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy aquasec/trivy:latest \
+            image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$TAG"
       - name: Image SBOM (CycloneDX JSON)
         run: |
           TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
