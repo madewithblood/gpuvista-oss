@@ -27,9 +27,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO gpuvista_backup;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO gpuvista_backup;
 ALTER DEFAULT PRIVILEGES FOR ROLE gpuvista_migrator IN SCHEMA public GRANT SELECT ON TABLES TO gpuvista_backup;
 ALTER DEFAULT PRIVILEGES FOR ROLE gpuvista_migrator IN SCHEMA public GRANT SELECT ON SEQUENCES TO gpuvista_backup;
--- Backup runner records backup_runs rows only; all other tables remain read-only.
-GRANT INSERT, UPDATE ON TABLE backup_runs TO gpuvista_backup;
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE backup_runs_id_seq TO gpuvista_backup;
+-- Note: backup_runs INSERT/UPDATE grants are applied by grants.sql after migrations create the table.
 ALTER ROLE gpuvista_web SET statement_timeout = '10s';
 ALTER ROLE gpuvista_web SET idle_in_transaction_session_timeout = '30s';
 ALTER ROLE gpuvista_scheduler SET statement_timeout = '60s';
