@@ -1,0 +1,1732 @@
+namespace gpuvista.store
+
+pub const SCHEMA_VERSION: i64 = 4
+
+/// Fresh PostgreSQL schema migrations (v1 baseline + v2 search indexes + v3 html_sidecar api_kind + v4 change tracking).
+pub fn migrations() -> [sql.Migration; 4] {
+    [
+        sql.Migration { version: 1, name: "fresh_pg_v1", up: SCHEMA_V1 },
+        sql.Migration { version: 2, name: "phase6_search_indexes", up: SCHEMA_V2 },
+        sql.Migration { version: 3, name: "html_sidecar_api_kind", up: SCHEMA_V3 },
+        sql.Migration { version: 4, name: "change_tracking_daily", up: SCHEMA_V4 },
+    ]
+}
+
+/// Apply pending migrations. Returns the number applied.
+pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate(migrations())?
+}
+
+/// Apply migrations and seed fresh catalogs. Returns seeded row count.
+pub fn setup() -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = migrate()?
+    seed_all()?
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ProviderRow {
+    pub id: i64,
+    pub name: str,
+    pub slug: str,
+    pub website_url: str,
+    pub country_code: Option<str>,
+    pub provider_type: str,
+    pub tier: str,
+    pub api_kind: str,
+    pub api_env: str,
+    pub extra_env: str,
+    pub hot: bool,
+    pub fetch_enabled: bool,
+    pub cadence: str,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderCount {
+    pub n: i64,
+}
+
+pub fn count_providers() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) AS n FROM providers".scalar<i64>()?
+}
+
+pub fn count_gpu_models() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) AS n FROM gpu_models".scalar<i64>()?
+}
+
+pub fn provider_by_slug(slug: str) -> Option<ProviderRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, slug, website_url, country_code, provider_type, tier, api_kind, api_env, extra_env, hot, fetch_enabled, cadence FROM providers WHERE slug = ${slug}".query_opt<ProviderRow>()?
+}
+
+pub fn provider_by_id(id: i64) -> Option<ProviderRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, slug, website_url, country_code, provider_type, tier, api_kind, api_env, extra_env, hot, fetch_enabled, cadence FROM providers WHERE id = ${id}".query_opt<ProviderRow>()?
+}
+
+pub fn providers_paged(limit: i64, offset: i64) -> Vec<ProviderRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, slug, website_url, country_code, provider_type, tier, api_kind, api_env, extra_env, hot, fetch_enabled, cadence FROM providers ORDER BY id LIMIT ${limit} OFFSET ${offset}".query_as<ProviderRow>()?
+}
+
+pub fn set_provider_fetch_enabled(provider_id: i64, enabled: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    let v: sql.Val = sql.bool(enabled)
+    sql.exec("UPDATE providers SET fetch_enabled = ? WHERE id = ?", [v, sql.int(provider_id)])?
+}
+
+/// Insert or update one offer for a provider. Returns the offer row id.
+pub fn upsert_offer(provider_id: i64, o: gpuvista.domain.Offer, now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let gpu_key: sql.Val = match o.gpu_model_key {
+        .Some(k) => sql.text(k),
+        .None => sql.null(),
+    }
+    let per = match o.per_gpu_usd_h {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let total = match o.total_usd_h {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let vcpus = match o.vcpus {
+        .Some(v) => sql.int(v.to_i64()),
+        .None => sql.null(),
+    }
+    let cpu = match o.cpu_model {
+        .Some(v) => sql.text(v),
+        .None => sql.null(),
+    }
+    let ram = match o.ram_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let tvram = match o.total_vram_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let mvram = match o.memory_per_gpu_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let storage = match o.storage_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let stype = match o.storage_type {
+        .Some(v) => sql.text(v),
+        .None => sql.null(),
+    }
+    let scost = match o.storage_cost_usd_month {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let net = match o.network_bandwidth_gbps {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let inter = match o.interconnect_bandwidth_gbps {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let ingress = match o.ingress_cost_usd_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let egress = match o.egress_cost_usd_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let free_egress = match o.free_egress_gb {
+        .Some(v) => sql.real(v),
+        .None => sql.null(),
+    }
+    let region_v = match o.region_label {
+        .Some(v) => sql.text(v),
+        .None => sql.null(),
+    }
+    let country = match o.country_code {
+        .Some(v) => sql.text(v),
+        .None => sql.null(),
+    }
+    let avail: sql.Val = match o.available_bool {
+        .Some(v) => sql.bool(v),
+        .None => sql.null(),
+    }
+    let known_v: sql.Val = sql.bool(o.availability_known)
+    let fx_day: str = if now.len() >= 10u64 { now[0..10].clone() } else { now.clone() }
+    let stock = match o.stock_label {
+        .Some(v) => sql.text(v),
+        .None => sql.null(),
+    }
+    let cap = match o.capacity_available {
+        .Some(v) => sql.int(v.to_i64()),
+        .None => sql.null(),
+    }
+    let offer_url = match o.offer_url {
+        .Some(v) => sql.text(v),
+        .None => sql.null(),
+    }
+    let dc_row = match o.datacenter_code {
+        .Some(code) => {
+            let existing = sql"SELECT id FROM datacenters WHERE dc_code = ${code}".query_opt<IdRow>()?
+            match existing {
+                .Some(v) => Option<IdRow>.Some(v),
+                .None => {
+                    let cc_v: sql.Val = match o.country_code { .Some(c) => sql.text(c), .None => sql.null() }
+                    let rg_v: sql.Val = match o.region_label { .Some(r) => sql.text(r), .None => sql.null() }
+                    let created = sql"INSERT INTO datacenters(provider_id, dc_code, country_code, region_label) VALUES (${provider_id}, ${code}, ${cc_v}, ${rg_v}) ON CONFLICT(dc_code) DO UPDATE SET dc_code=excluded.dc_code RETURNING id".query_one<IdRow>()?
+                    Option<IdRow>.Some(created)
+                }
+            }
+        }
+        .None => Option<IdRow>.None,
+    }
+    let dc_val: sql.Val = match dc_row {
+        .Some(v) => sql.int(v.id),
+        .None => sql.null(),
+    }
+    let row = sql"INSERT INTO gpu_offers(provider_id, datacenter_id, country_code, region_label, gpu_model_key, config_label, sku, gpu_count, total_vram_gb, memory_per_gpu_gb, vcpus, cpu_model, ram_gb, storage_gb, storage_type, storage_cost_usd_month, network_bandwidth_gbps, interconnect_bandwidth_gbps, ingress_cost_usd_gb, egress_cost_usd_gb, free_egress_gb, billing, per_gpu_usd_h, total_usd_h, currency, fx_rate, fx_date, available_bool, availability_known, stock_label, capacity_available, offer_url, source, fetched_at, first_seen_at, last_seen_at, stale, extras_json, raw_json) VALUES (${provider_id}, ${dc_val}, ${country}, ${region_v}, ${gpu_key}, ${o.config_label}, ${o.sku}, ${o.gpu_count.to_i64()}, ${tvram}, ${mvram}, ${vcpus}, ${cpu}, ${ram}, ${storage}, ${stype}, ${scost}, ${net}, ${inter}, ${ingress}, ${egress}, ${free_egress}, ${o.billing.as_db()}, ${per}, ${total}, ${o.currency}, ${o.fx_rate}, ${fx_day}::date, ${avail}, ${known_v}, ${stock}, ${cap}, ${offer_url}, ${o.source}, ${now}::timestamptz, ${now}::timestamptz, ${now}::timestamptz, FALSE, ${o.extras_json}::jsonb, ${o.raw_json}::jsonb) ON CONFLICT(provider_id, sku) DO UPDATE SET datacenter_id=excluded.datacenter_id, country_code=excluded.country_code, region_label=excluded.region_label, gpu_model_key=excluded.gpu_model_key, config_label=excluded.config_label, gpu_count=excluded.gpu_count, total_vram_gb=excluded.total_vram_gb, memory_per_gpu_gb=excluded.memory_per_gpu_gb, vcpus=excluded.vcpus, cpu_model=excluded.cpu_model, ram_gb=excluded.ram_gb, storage_gb=excluded.storage_gb, storage_type=excluded.storage_type, storage_cost_usd_month=excluded.storage_cost_usd_month, network_bandwidth_gbps=excluded.network_bandwidth_gbps, interconnect_bandwidth_gbps=excluded.interconnect_bandwidth_gbps, ingress_cost_usd_gb=excluded.ingress_cost_usd_gb, egress_cost_usd_gb=excluded.egress_cost_usd_gb, free_egress_gb=excluded.free_egress_gb, billing=excluded.billing, per_gpu_usd_h=excluded.per_gpu_usd_h, total_usd_h=excluded.total_usd_h, currency=excluded.currency, fx_rate=excluded.fx_rate, fx_date=excluded.fx_date, available_bool=excluded.available_bool, availability_known=excluded.availability_known, stock_label=excluded.stock_label, capacity_available=excluded.capacity_available, offer_url=excluded.offer_url, source=excluded.source, fetched_at=excluded.fetched_at, last_seen_at=excluded.last_seen_at, stale=FALSE, extras_json=excluded.extras_json, raw_json=excluded.raw_json RETURNING id".query_one<IdRow>()?
+    row.id
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct IdRow {
+    pub id: i64,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct OfferRow {
+    pub id: i64,
+    pub provider_id: i64,
+    pub gpu_model_key: Option<str>,
+    pub config_label: str,
+    pub sku: str,
+    pub gpu_count: i64,
+    pub per_gpu_usd_h: Option<f64>,
+    pub total_usd_h: Option<f64>,
+    pub billing: str,
+    pub available_bool: Option<bool>,
+    pub availability_known: bool,
+    pub stale: bool,
+}
+
+pub fn offer_by_provider_sku(provider_id: i64, sku: str) -> Option<OfferRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, provider_id, gpu_model_key, config_label, sku, gpu_count, per_gpu_usd_h, total_usd_h, billing, available_bool, availability_known, stale FROM gpu_offers WHERE provider_id = ${provider_id} AND sku = ${sku}".query_opt<OfferRow>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct LastHistoryRow {
+    pub per_gpu_usd_h: Option<f64>,
+    pub total_usd_h: Option<f64>,
+    pub available_bool: Option<bool>,
+    pub billing: str,
+}
+
+@derive(Eq, Show)
+pub struct HistoryEvent {
+    pub is_new: bool
+    pub price_changed: bool
+    pub availability_changed: bool
+}
+
+/// Record a price-history row only when the price/availability/billing actually changed.
+/// Returns what changed so callers can maintain per-fetch change counters.
+pub fn insert_history(offer_id: i64, recorded_at: str, per_gpu_usd_h: Option<f64>, total_usd_h: Option<f64>, available_bool: Option<bool>, billing: str) -> HistoryEvent needs { sql.Db } fails { sql.Error } {
+    let last = sql"SELECT per_gpu_usd_h, total_usd_h, available_bool, billing FROM price_history WHERE offer_id = ${offer_id} ORDER BY id DESC LIMIT 1".query_opt<LastHistoryRow>()?
+    let is_new = last is .None
+    let price_changed = false
+    let availability_changed = false
+    if last is .Some(prev) {
+        let same_per = match (prev.per_gpu_usd_h, per_gpu_usd_h) {
+            (.Some(a), .Some(b)) => a == b,
+            (.None, .None) => true,
+            _ => false,
+        }
+        let same_total = match (prev.total_usd_h, total_usd_h) {
+            (.Some(a), .Some(b)) => a == b,
+            (.None, .None) => true,
+            _ => false,
+        }
+        let same_avail = match (prev.available_bool, available_bool) {
+            (.Some(a), .Some(b)) => a == b,
+            (.None, .None) => true,
+            _ => false,
+        }
+        price_changed = !(same_per && same_total && prev.billing.eq(billing))
+        availability_changed = !same_avail
+        if !price_changed && !availability_changed {
+            return HistoryEvent { is_new: false, price_changed: false, availability_changed: false }
+        }
+    }
+    let per = match per_gpu_usd_h { .Some(v) => sql.real(v), .None => sql.null() }
+    let total = match total_usd_h { .Some(v) => sql.real(v), .None => sql.null() }
+    let avail: sql.Val = match available_bool { .Some(v) => sql.bool(v), .None => sql.null() }
+    let _ = sql.exec("INSERT INTO price_history(offer_id, recorded_at, per_gpu_usd_h, total_usd_h, available_bool, billing) VALUES(?, ?::timestamptz, ?, ?, ?, ?)", [sql.int(offer_id), sql.text(recorded_at), per, total, avail, sql.text(billing)])?
+    HistoryEvent { is_new, price_changed, availability_changed }
+}
+
+/// Mark offers not seen since `cutoff` as stale for a provider. Returns changed rows.
+pub fn mark_stale(provider_id: i64, cutoff: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("UPDATE gpu_offers SET stale = TRUE WHERE provider_id = ? AND stale = FALSE AND last_seen_at < ?::timestamptz", [sql.int(provider_id), sql.text(cutoff)])?
+}
+
+pub fn enabled_providers() -> Vec<ProviderRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, slug, website_url, country_code, provider_type, tier, api_kind, api_env, extra_env, hot, fetch_enabled, cadence FROM providers WHERE fetch_enabled = TRUE ORDER BY id".query_as<ProviderRow>()?
+}
+
+pub fn start_fetch_run(provider_id: i64, started_at: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let r = sql"INSERT INTO fetch_runs(provider_id, started_at, status) VALUES (${provider_id}, ${started_at}::timestamptz, 'running') RETURNING id".query_one<IdRow>()?
+    r.id
+}
+
+pub fn finish_fetch_run(run_id: i64, provider_id: i64, ended_at: str, status: str, rows_returned: i64, rows_upserted: i64, http_status: Option<i64>, attempts: i64, duration_ms: i64, error_text: Option<str>) needs { sql.Db } fails { sql.Error } {
+    finish_fetch_run_with_changes(run_id, provider_id, ended_at, status, rows_returned, rows_upserted, 0, 0, 0, 0, 0, http_status, attempts, duration_ms, error_text)?
+}
+
+pub fn finish_fetch_run_with_changes(run_id: i64, provider_id: i64, ended_at: str, status: str, rows_returned: i64, rows_upserted: i64, price_changes: i64, availability_changes: i64, new_offers: i64, removed_offers: i64, unchanged_offers: i64, http_status: Option<i64>, attempts: i64, duration_ms: i64, error_text: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let hs1: sql.Val = match http_status { .Some(v) => sql.int(v), .None => sql.null() }
+    let er1: sql.Val = match error_text { .Some(v) => sql.text(v), .None => sql.null() }
+    let _ = sql.exec(
+        "UPDATE fetch_runs SET ended_at = ?, status = ?, rows_returned = ?, rows_upserted = ?, price_changes = ?, availability_changes = ?, new_offers = ?, removed_offers = ?, unchanged_offers = ?, http_status = ?, attempts = ?, duration_ms = ?, error = ? WHERE id = ?",
+        [sql.text(ended_at), sql.text(status), sql.int(rows_returned), sql.int(rows_upserted), sql.int(price_changes), sql.int(availability_changes), sql.int(new_offers), sql.int(removed_offers), sql.int(unchanged_offers), hs1, sql.int(attempts), sql.int(duration_ms), er1, sql.int(run_id)],
+    )?
+    let zero_inc: i64 = if rows_returned == 0 { 1 } else { 0 }
+    let hs2: sql.Val = match http_status { .Some(v) => sql.int(v), .None => sql.null() }
+    let er2: sql.Val = match error_text { .Some(v) => sql.text(v), .None => sql.null() }
+    let ok_success: i64 = if status.eq("ok") || status.eq("empty") { 1 } else { 0 }
+    let _ = sql.exec(
+        "UPDATE providers SET last_attempt_at = ?, last_fetch_at = ?, last_row_count = ?, last_http_status = COALESCE(?, last_http_status), last_error = ?, consecutive_zero_cycles = CASE WHEN ?::bigint = 1 THEN consecutive_zero_cycles + 1 ELSE 0 END, last_success_at = CASE WHEN ?::bigint = 1 THEN ?::timestamptz ELSE last_success_at END WHERE id = ?",
+        [sql.text(ended_at.clone()), sql.text(ended_at), sql.int(rows_returned), hs2, er2, sql.int(zero_inc), sql.int(ok_success), sql.text(ended_at), sql.int(provider_id)],
+    )?
+}
+
+/// Upsert a provider's daily fetch/change rollup (one row per provider per UTC day).
+pub fn record_provider_change_daily(provider_id: i64, day: str, ok: bool, price_changes: i64, availability_changes: i64, new_offers: i64, removed_offers: i64, duration_ms: i64, now: str) needs { sql.Db } fails { sql.Error } {
+    let ok_inc: i64 = if ok { 1 } else { 0 }
+    let err_inc: i64 = if ok { 0 } else { 1 }
+    let _ = sql.exec(
+        "INSERT INTO provider_change_daily(provider_id, day, cycles, ok_cycles, error_cycles, price_changes, availability_changes, new_offers, removed_offers, total_duration_ms, updated_at) VALUES (?, ?::date, 1, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz) ON CONFLICT(provider_id, day) DO UPDATE SET cycles = provider_change_daily.cycles + 1, ok_cycles = provider_change_daily.ok_cycles + EXCLUDED.ok_cycles, error_cycles = provider_change_daily.error_cycles + EXCLUDED.error_cycles, price_changes = provider_change_daily.price_changes + EXCLUDED.price_changes, availability_changes = provider_change_daily.availability_changes + EXCLUDED.availability_changes, new_offers = provider_change_daily.new_offers + EXCLUDED.new_offers, removed_offers = provider_change_daily.removed_offers + EXCLUDED.removed_offers, total_duration_ms = provider_change_daily.total_duration_ms + EXCLUDED.total_duration_ms, updated_at = EXCLUDED.updated_at",
+        [sql.int(provider_id), sql.text(day), sql.int(ok_inc), sql.int(err_inc), sql.int(price_changes), sql.int(availability_changes), sql.int(new_offers), sql.int(removed_offers), sql.int(duration_ms), sql.text(now)],
+    )?
+}
+
+pub fn count_offers() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) AS n FROM gpu_offers".scalar<i64>()?
+}
+
+priv fn v_text_opt(v: Option<str>) -> sql.Val {
+    let r: sql.Val = match v { .Some(x) => sql.text(x), .None => sql.null() }
+    r
+}
+
+priv fn v_f64_opt(v: Option<f64>) -> sql.Val {
+    let r: sql.Val = match v { .Some(x) => sql.real(x), .None => sql.null() }
+    r
+}
+
+priv fn v_bool_opt(v: Option<bool>) -> sql.Val {
+    let r: sql.Val = match v { .Some(b) => sql.bool(b), .None => sql.null() }
+    r
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct OfferListRow {
+    pub id: i64,
+    pub provider: str,
+    pub provider_slug: str,
+    pub provider_website_url: str,
+    pub gpu_model_key: Option<str>,
+    pub config_label: str,
+    pub sku: str,
+    pub gpu_count: i64,
+    pub billing: str,
+    pub per_gpu_usd_h: Option<f64>,
+    pub total_usd_h: Option<f64>,
+    pub available_bool: Option<bool>,
+    pub availability_known: bool,
+    pub stock_label: Option<str>,
+    pub region_label: Option<str>,
+    pub country_code: Option<str>,
+    pub vcpus: Option<i64>,
+    pub ram_gb: Option<f64>,
+    pub storage_gb: Option<f64>,
+    pub offer_url: Option<str>,
+    pub source: str,
+    pub fetched_at: str,
+    pub last_seen_at: str,
+}
+
+pub fn list_offers(gpu_key: Option<str>, provider_slug: Option<str>, billing: Option<str>, in_stock: Option<bool>, max_price: Option<f64>, limit: i64, offset: i64) -> Vec<OfferListRow> needs { sql.Db } fails { sql.Error } {
+    list_offers_filtered(gpu_key, provider_slug, billing, in_stock, .None, .None, max_price, .None, .None, limit, offset)?
+}
+
+pub fn list_offers_filtered(gpu_key: Option<str>, provider_slug: Option<str>, billing: Option<str>, in_stock: Option<bool>, available_mode: Option<str>, min_price: Option<f64>, max_price: Option<f64>, country: Option<str>, sort: Option<str>, limit: i64, offset: i64) -> Vec<OfferListRow> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT o.id, p.name AS provider, p.slug AS provider_slug, p.website_url AS provider_website_url, o.gpu_model_key, o.config_label, o.sku, o.gpu_count, o.billing, o.per_gpu_usd_h, o.total_usd_h, o.available_bool, o.availability_known, o.stock_label, o.region_label, o.country_code, o.vcpus, o.ram_gb, o.storage_gb, o.offer_url, o.source, to_char(o.fetched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS fetched_at, to_char(o.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_seen_at FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND (?::text IS NULL OR o.gpu_model_key = ?) AND (?::text IS NULL OR p.slug = ?) AND (?::text IS NULL OR o.billing = ?) AND (?::boolean IS NULL OR o.available_bool = ?) AND (?::text IS NULL OR ?::text = 'all' OR (?::text = 'in_stock' AND o.available_bool = TRUE) OR (?::text = 'hide_sold_out' AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE))) AND (?::double precision IS NULL OR o.per_gpu_usd_h >= ?) AND (?::double precision IS NULL OR o.per_gpu_usd_h <= ?) AND (?::text IS NULL OR o.country_code = ?)"
+    let sort_key: str = sort ?? "price_asc"
+    if sort_key.eq("price_desc") {
+        sql_text.push(" ORDER BY (o.per_gpu_usd_h IS NULL) ASC, o.per_gpu_usd_h DESC, o.id ASC")
+    } else if sort_key.eq("provider") {
+        sql_text.push(" ORDER BY lower(p.name) ASC, (o.per_gpu_usd_h IS NULL) ASC, o.per_gpu_usd_h ASC, o.id ASC")
+    } else if sort_key.eq("freshness") {
+        sql_text.push(" ORDER BY o.last_seen_at DESC, o.id ASC")
+    } else {
+        sql_text.push(" ORDER BY (o.per_gpu_usd_h IS NULL) ASC, o.per_gpu_usd_h ASC, o.id ASC")
+    }
+    sql_text.push(" LIMIT ? OFFSET ?")
+    sql.query_as<OfferListRow>(sql_text, [
+        v_text_opt(gpu_key.clone()), v_text_opt(gpu_key),
+        v_text_opt(provider_slug.clone()), v_text_opt(provider_slug),
+        v_text_opt(billing.clone()), v_text_opt(billing),
+        v_bool_opt(in_stock), v_bool_opt(in_stock),
+        v_text_opt(available_mode.clone()), v_text_opt(available_mode.clone()), v_text_opt(available_mode.clone()), v_text_opt(available_mode),
+        v_f64_opt(min_price), v_f64_opt(min_price),
+        v_f64_opt(max_price), v_f64_opt(max_price),
+        v_text_opt(country.clone()), v_text_opt(country),
+        sql.int(limit), sql.int(offset),
+    ])?
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct OfferDetailRow {
+    pub id: i64,
+    pub provider: str,
+    pub provider_slug: str,
+    pub provider_website_url: str,
+    pub gpu_model_key: Option<str>,
+    pub config_label: str,
+    pub sku: str,
+    pub gpu_count: i64,
+    pub total_vram_gb: Option<f64>,
+    pub memory_per_gpu_gb: Option<f64>,
+    pub vcpus: Option<i64>,
+    pub cpu_model: Option<str>,
+    pub ram_gb: Option<f64>,
+    pub storage_gb: Option<f64>,
+    pub storage_type: Option<str>,
+    pub storage_cost_usd_month: Option<f64>,
+    pub network_bandwidth_gbps: Option<f64>,
+    pub interconnect_bandwidth_gbps: Option<f64>,
+    pub ingress_cost_usd_gb: Option<f64>,
+    pub egress_cost_usd_gb: Option<f64>,
+    pub free_egress_gb: Option<f64>,
+    pub billing: str,
+    pub per_gpu_usd_h: Option<f64>,
+    pub total_usd_h: Option<f64>,
+    pub currency: str,
+    pub fx_rate: f64,
+    pub available_bool: Option<bool>,
+    pub availability_known: bool,
+    pub stock_label: Option<str>,
+    pub capacity_available: Option<i64>,
+    pub offer_url: Option<str>,
+    pub region_label: Option<str>,
+    pub country_code: Option<str>,
+    pub source: str,
+    pub fetched_at: str,
+    pub first_seen_at: str,
+    pub last_seen_at: str,
+    pub stale: bool,
+    pub extras_json: str,
+}
+
+pub fn offer_detail(id: i64) -> Option<OfferDetailRow> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT o.id, p.name AS provider, p.slug AS provider_slug, p.website_url AS provider_website_url, o.gpu_model_key, o.config_label, o.sku, o.gpu_count, o.total_vram_gb, o.memory_per_gpu_gb, o.vcpus, o.cpu_model, o.ram_gb, o.storage_gb, o.storage_type, o.storage_cost_usd_month, o.network_bandwidth_gbps, o.interconnect_bandwidth_gbps, o.ingress_cost_usd_gb, o.egress_cost_usd_gb, o.free_egress_gb, o.billing, o.per_gpu_usd_h, o.total_usd_h, o.currency, o.fx_rate, o.available_bool, o.availability_known, o.stock_label, o.capacity_available, o.offer_url, o.region_label, o.country_code, o.source, to_char(o.fetched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS fetched_at, to_char(o.first_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS first_seen_at, to_char(o.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_seen_at, o.stale, o.extras_json FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.id = ?"
+    sql.query_opt<OfferDetailRow>(sql_text, [sql.int(id)])?
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CoverageRow {
+    pub gpu_model_key: str,
+    pub providers: i64,
+    pub configs: i64,
+    pub in_stock_configs: i64,
+    pub cheapest_in_stock: Option<f64>,
+}
+
+pub fn coverage_rows() -> Vec<CoverageRow> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT gpu_model_key, COUNT(DISTINCT provider_id) AS providers, COUNT(*) AS configs, COALESCE(SUM(CASE WHEN available_bool = TRUE THEN 1 ELSE 0 END), 0) AS in_stock_configs, MIN(CASE WHEN available_bool = TRUE AND billing = 'on_demand' THEN per_gpu_usd_h END) AS cheapest_in_stock FROM gpu_offers WHERE stale = FALSE AND gpu_model_key IS NOT NULL GROUP BY gpu_model_key ORDER BY gpu_model_key"
+    sql.query_as<CoverageRow>(sql_text, [])?
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct PriceSample {
+    pub gpu_model_key: str,
+    pub provider_id: i64,
+    pub per_gpu_usd_h: f64,
+    pub available_bool: Option<bool>,
+    pub billing: str,
+    pub total_usd_h: Option<f64>,
+    pub fetched_at: str,
+}
+
+pub fn live_price_samples() -> Vec<PriceSample> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT gpu_model_key, provider_id, per_gpu_usd_h, available_bool, billing, total_usd_h, to_char(fetched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS fetched_at FROM gpu_offers WHERE stale = FALSE AND gpu_model_key IS NOT NULL AND per_gpu_usd_h IS NOT NULL AND per_gpu_usd_h > 0".query_as<PriceSample>()?
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct HistoryRow {
+    pub offer_id: i64,
+    pub provider_slug: str,
+    pub gpu_model_key: Option<str>,
+    pub recorded_at: str,
+    pub per_gpu_usd_h: Option<f64>,
+    pub available_bool: Option<bool>,
+    pub billing: str,
+}
+
+pub fn history_rows(gpu_key: str, limit: i64) -> Vec<HistoryRow> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT h.offer_id, p.slug AS provider_slug, o.gpu_model_key, to_char(h.recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS recorded_at, h.per_gpu_usd_h, h.available_bool, h.billing FROM price_history h JOIN gpu_offers o ON o.id = h.offer_id JOIN providers p ON p.id = o.provider_id WHERE o.gpu_model_key = ? ORDER BY h.recorded_at ASC, h.id ASC LIMIT ?"
+    sql.query_as<HistoryRow>(sql_text, [sql.text(gpu_key), sql.int(limit)])?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ModelKeyRow {
+    pub model_key: str,
+}
+
+pub fn gpu_model_keys() -> Vec<ModelKeyRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT model_key FROM gpu_models ORDER BY model_key".query_as<ModelKeyRow>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct SamplePair {
+    pub provider_id: i64,
+    pub per_gpu_usd_h: f64,
+}
+
+pub fn model_price_pairs(gpu_key: str) -> Vec<SamplePair> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT provider_id, per_gpu_usd_h FROM gpu_offers WHERE stale = FALSE AND billing = 'on_demand' AND gpu_model_key = ? AND per_gpu_usd_h IS NOT NULL AND per_gpu_usd_h > 0"
+    sql.query_as<SamplePair>(sql_text, [sql.text(gpu_key)])?
+}
+
+pub fn provider_last_fetch_at(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_char(last_fetch_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_fetch_at FROM providers WHERE id = ${id}".scalar_opt<str>()?
+}
+
+pub fn setting_text(key: str, default_value: str) -> str needs { sql.Db } fails { sql.Error } {
+    let found = sql"SELECT setting_value FROM app_settings WHERE setting_key = ${key}".scalar_opt<str>()?
+    match found { .Some(v) => v, .None => default_value.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// M2 foundation queries: summaries, search filters, snapshots and movers.
+// ---------------------------------------------------------------------------
+
+priv fn v_i64_opt(v: Option<i64>) -> sql.Val {
+    let r: sql.Val = match v { .Some(x) => sql.int(x), .None => sql.null() }
+    r
+}
+
+priv fn normalize_query(q: Option<str>) -> Option<str> {
+    match q {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() == 0 { Option<str>.None } else { Option<str>.Some(t.clone()) }
+        }
+        .None => Option<str>.None,
+    }
+}
+
+priv fn like_pat(q: Option<str>) -> sql.Val {
+    match q {
+        .Some(v) => sql.text("%${std.text.ascii_lower_str(v)}%"),
+        .None => sql.null(),
+    }
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct GpuSummaryRow {
+    pub model_key: str,
+    pub vendor: str,
+    pub marketing_name: str,
+    pub architecture: str,
+    pub release_year: Option<i64>,
+    pub memory_per_gpu_gb: Option<i64>,
+    pub memory_type: str,
+    pub memory_bandwidth_gbs: Option<i64>,
+    pub tdp_watts: Option<i64>,
+    pub form_factor: str,
+    pub gpu_class: str,
+    pub use_cases: str,
+    pub summary: str,
+    pub offers: i64,
+    pub providers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+    pub lowest_confirmed_usd_h: Option<f64>,
+    pub median_usd_h: Option<f64>,
+    pub last_checked: Option<str>,
+}
+
+priv fn median_for_gpu_filtered(gpu_key: str, provider_slug: Option<str>, country: Option<str>, max_price: Option<f64>, in_stock_only: bool) -> Option<f64> needs { sql.Db } fails { sql.Error } {
+    let prov = normalize_query(provider_slug)
+    let ctry = normalize_query(country)
+    let stock_flag: i64 = if in_stock_only { 1 } else { 0 }
+    let q = "SELECT o.provider_id, o.per_gpu_usd_h FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND o.billing = 'on_demand' AND o.gpu_model_key = ? AND o.per_gpu_usd_h IS NOT NULL AND o.per_gpu_usd_h > 0 AND (?::text IS NULL OR p.slug = ?) AND (?::text IS NULL OR o.country_code = ?) AND (?::double precision IS NULL OR o.per_gpu_usd_h <= ?) AND (?::bigint = 0 OR o.available_bool = TRUE)"
+    let pairs = sql.query_as<SamplePair>(q, [
+        sql.text(gpu_key),
+        v_text_opt(prov.clone()), v_text_opt(prov),
+        v_text_opt(ctry.clone()), v_text_opt(ctry),
+        v_f64_opt(max_price), v_f64_opt(max_price),
+        sql.int(stock_flag),
+    ])?
+    let samples: Vec<(i64, f64)> = []
+    for p in pairs {
+        samples.push((p.provider_id, p.per_gpu_usd_h))
+    }
+    gpuvista.domain.two_stage_median(samples)
+}
+
+priv fn median_for_gpu(gpu_key: str) -> Option<f64> needs { sql.Db } fails { sql.Error } {
+    median_for_gpu_filtered(gpu_key, .None, .None, .None, false)?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct GpuBaseRow {
+    pub model_key: str,
+    pub vendor: str,
+    pub marketing_name: str,
+    pub architecture: str,
+    pub release_year: Option<i64>,
+    pub memory_per_gpu_gb: Option<i64>,
+    pub memory_type: str,
+    pub memory_bandwidth_gbs: Option<i64>,
+    pub tdp_watts: Option<i64>,
+    pub form_factor: str,
+    pub gpu_class: str,
+    pub use_cases: str,
+    pub summary: str,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct GpuStatsRow {
+    pub offers: i64,
+    pub providers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+    pub lowest_confirmed_usd_h: Option<f64>,
+    pub last_checked: Option<str>,
+}
+
+priv fn load_gpu_stats_filtered(key: str, provider_slug: Option<str>, country: Option<str>, max_price: Option<f64>, in_stock_only: bool) -> GpuStatsRow needs { sql.Db } fails { sql.Error } {
+    let prov = normalize_query(provider_slug)
+    let ctry = normalize_query(country)
+    let stock_flag: i64 = if in_stock_only { 1 } else { 0 }
+    let q = "SELECT COUNT(*) AS offers, COUNT(DISTINCT o.provider_id) AS providers, COALESCE(SUM(CASE WHEN o.available_bool = TRUE THEN 1 ELSE 0 END), 0) AS in_stock, MIN(CASE WHEN o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE) THEN o.per_gpu_usd_h END) AS lowest_usd_h, MIN(CASE WHEN o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND o.available_bool = TRUE THEN o.per_gpu_usd_h END) AS lowest_confirmed_usd_h, to_char(MAX(p.last_success_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_checked FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND o.gpu_model_key = ? AND (?::text IS NULL OR p.slug = ?) AND (?::text IS NULL OR o.country_code = ?) AND (?::double precision IS NULL OR o.per_gpu_usd_h <= ?) AND (?::bigint = 0 OR o.available_bool = TRUE)"
+    sql.query_one<GpuStatsRow>(q, [
+        sql.text(key),
+        v_text_opt(prov.clone()), v_text_opt(prov),
+        v_text_opt(ctry.clone()), v_text_opt(ctry),
+        v_f64_opt(max_price), v_f64_opt(max_price),
+        sql.int(stock_flag),
+    ])?
+}
+
+priv fn load_gpu_stats(key: str) -> GpuStatsRow needs { sql.Db } fails { sql.Error } {
+    load_gpu_stats_filtered(key, .None, .None, .None, false)?
+}
+
+priv fn cmp_opt_f64(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => if x < y { .Less } else if x > y { .Greater } else { .Equal },
+            .None => .Less,
+        },
+        .None => match b { .Some(_) => .Greater, .None => .Equal },
+    }
+}
+
+priv fn cmp_opt_i64_desc(a: Option<i64>, b: Option<i64>) -> Ordering {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => if x > y { .Less } else if x < y { .Greater } else { .Equal },
+            .None => .Less,
+        },
+        .None => match b { .Some(_) => .Greater, .None => .Equal },
+    }
+}
+
+priv fn cmp_i64_desc(a: i64, b: i64) -> Ordering {
+    if a > b { .Less } else if a < b { .Greater } else { .Equal }
+}
+
+priv fn cmp_str_asc(a: str, b: str) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_gpu_price_asc(a: GpuSummaryRow, b: GpuSummaryRow) -> Ordering {
+    let c = cmp_opt_f64(a.lowest_usd_h, b.lowest_usd_h)
+    if c == .Equal {
+        let c2 = cmp_i64_desc(a.offers, b.offers)
+        if c2 == .Equal { cmp_str_asc(a.model_key, b.model_key) } else { c2 }
+    } else { c }
+}
+
+priv fn cmp_gpu_price_desc(a: GpuSummaryRow, b: GpuSummaryRow) -> Ordering {
+    match (a.lowest_usd_h, b.lowest_usd_h) {
+        (.Some(x), .Some(y)) => if x > y { .Less } else if x < y { .Greater } else { cmp_str_asc(a.model_key, b.model_key) },
+        (.Some(_), .None) => .Less,
+        (.None, .Some(_)) => .Greater,
+        (.None, .None) => cmp_str_asc(a.model_key, b.model_key),
+    }
+}
+
+priv fn cmp_gpu_providers(a: GpuSummaryRow, b: GpuSummaryRow) -> Ordering {
+    let c = cmp_i64_desc(a.providers, b.providers)
+    if c == .Equal {
+        let c2 = cmp_i64_desc(a.offers, b.offers)
+        if c2 == .Equal { cmp_str_asc(a.model_key, b.model_key) } else { c2 }
+    } else { c }
+}
+
+priv fn cmp_gpu_offers(a: GpuSummaryRow, b: GpuSummaryRow) -> Ordering {
+    let c = cmp_i64_desc(a.offers, b.offers)
+    if c == .Equal { cmp_str_asc(a.model_key, b.model_key) } else { c }
+}
+
+priv fn cmp_gpu_memory(a: GpuSummaryRow, b: GpuSummaryRow) -> Ordering {
+    let c = cmp_opt_i64_desc(a.memory_per_gpu_gb, b.memory_per_gpu_gb)
+    if c == .Equal { cmp_str_asc(a.model_key, b.model_key) } else { c }
+}
+
+/// GPU catalog summaries with live cheapest/median/in-stock counts and freshness.
+pub fn gpu_summaries(q: Option<str>, gpu_class: Option<str>, vendor: Option<str>, memory_min: Option<i64>, provider_slug: Option<str>, sort: Option<str>, limit: i64, offset: i64) -> Vec<GpuSummaryRow> needs { sql.Db } fails { sql.Error } {
+    gpu_summaries_filtered(q, gpu_class, vendor, memory_min, provider_slug, .None, .None, false, sort, limit, offset)?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct GpuBaseSummaryRow {
+    pub model_key: str,
+    pub vendor: str,
+    pub marketing_name: str,
+    pub architecture: str,
+    pub release_year: Option<i64>,
+    pub memory_per_gpu_gb: Option<i64>,
+    pub memory_type: str,
+    pub memory_bandwidth_gbs: Option<i64>,
+    pub tdp_watts: Option<i64>,
+    pub form_factor: str,
+    pub gpu_class: str,
+    pub use_cases: str,
+    pub summary: str,
+    pub offers: i64,
+    pub providers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+    pub lowest_confirmed_usd_h: Option<f64>,
+    pub median_usd_h: Option<f64>,
+    pub last_checked: Option<str>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct GpuFilteredStatsRow {
+    pub gpu_model_key: str,
+    pub offers: i64,
+    pub providers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+    pub lowest_confirmed_usd_h: Option<f64>,
+    pub last_checked: Option<str>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ModelSampleRow {
+    pub gpu_model_key: str,
+    pub provider_id: i64,
+    pub per_gpu_usd_h: f64,
+}
+
+priv fn find_filtered_stats(rows: Vec<GpuFilteredStatsRow>, key: str) -> Option<GpuStatsRow> {
+    for r in rows {
+        if r.gpu_model_key.eq(key) {
+            return .Some(GpuStatsRow {
+                offers: r.offers,
+                providers: r.providers,
+                in_stock: r.in_stock,
+                lowest_usd_h: r.lowest_usd_h,
+                lowest_confirmed_usd_h: r.lowest_confirmed_usd_h,
+                last_checked: r.last_checked.clone(),
+            })
+        }
+    }
+    Option<GpuStatsRow>.None
+}
+
+priv fn gpu_filtered_stats(prov: Option<str>, ctry: Option<str>, max_price: Option<f64>, in_stock_only: bool) -> Vec<GpuFilteredStatsRow> needs { sql.Db } fails { sql.Error } {
+    let stock_flag: i64 = if in_stock_only { 1 } else { 0 }
+    let q = "SELECT o.gpu_model_key, COUNT(*) AS offers, COUNT(DISTINCT o.provider_id) AS providers, COALESCE(SUM(CASE WHEN o.available_bool = TRUE THEN 1 ELSE 0 END), 0) AS in_stock, MIN(CASE WHEN o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE) THEN o.per_gpu_usd_h END) AS lowest_usd_h, MIN(CASE WHEN o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND o.available_bool = TRUE THEN o.per_gpu_usd_h END) AS lowest_confirmed_usd_h, to_char(MAX(p.last_success_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_checked FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND o.gpu_model_key IS NOT NULL AND (?::text IS NULL OR p.slug = ?) AND (?::text IS NULL OR o.country_code = ?) AND (?::double precision IS NULL OR o.per_gpu_usd_h <= ?) AND (?::bigint = 0 OR o.available_bool = TRUE) GROUP BY o.gpu_model_key"
+    sql.query_as<GpuFilteredStatsRow>(q, [
+        v_text_opt(prov.clone()), v_text_opt(prov),
+        v_text_opt(ctry.clone()), v_text_opt(ctry),
+        v_f64_opt(max_price), v_f64_opt(max_price),
+        sql.int(stock_flag),
+    ])?
+}
+
+priv fn gpu_medians_map(prov: Option<str>, ctry: Option<str>, max_price: Option<f64>, in_stock_only: bool) -> Vec<ModelMedianRow> needs { sql.Db } fails { sql.Error } {
+    let stock_flag: i64 = if in_stock_only { 1 } else { 0 }
+    let q = "SELECT o.gpu_model_key, o.provider_id, o.per_gpu_usd_h FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND o.billing = 'on_demand' AND o.gpu_model_key IS NOT NULL AND o.per_gpu_usd_h IS NOT NULL AND o.per_gpu_usd_h > 0 AND (?::text IS NULL OR p.slug = ?) AND (?::text IS NULL OR o.country_code = ?) AND (?::double precision IS NULL OR o.per_gpu_usd_h <= ?) AND (?::bigint = 0 OR o.available_bool = TRUE) ORDER BY o.gpu_model_key ASC, o.provider_id ASC"
+    let samples = sql.query_as<ModelSampleRow>(q, [
+        v_text_opt(prov.clone()), v_text_opt(prov),
+        v_text_opt(ctry.clone()), v_text_opt(ctry),
+        v_f64_opt(max_price), v_f64_opt(max_price),
+        sql.int(stock_flag),
+    ])?
+    let meds: Vec<ModelMedianRow> = []
+    let current_key = ""
+    let cur: Vec<(i64, f64)> = []
+    for sm in samples {
+        if current_key.len() > 0u64 && !sm.gpu_model_key.eq(current_key.clone()) {
+            let med = gpuvista.domain.two_stage_median(cur)
+            meds.push(ModelMedianRow { model_key: current_key.clone(), median_usd_h: med })
+            cur = []
+            current_key = sm.gpu_model_key.clone()
+        } else if current_key.len() == 0u64 {
+            current_key = sm.gpu_model_key.clone()
+        }
+        cur.push((sm.provider_id, sm.per_gpu_usd_h))
+    }
+    if current_key.len() > 0u64 {
+        let med = gpuvista.domain.two_stage_median(cur)
+        meds.push(ModelMedianRow { model_key: current_key, median_usd_h: med })
+    }
+    meds
+}
+
+pub fn gpu_summaries_filtered(q: Option<str>, gpu_class: Option<str>, vendor: Option<str>, memory_min: Option<i64>, provider_slug: Option<str>, country: Option<str>, max_price: Option<f64>, in_stock_only: bool, sort: Option<str>, limit: i64, offset: i64) -> Vec<GpuSummaryRow> needs { sql.Db } fails { sql.Error } {
+    let qn = normalize_query(q)
+    let cls = normalize_query(gpu_class)
+    let vend = normalize_query(vendor)
+    let prov = normalize_query(provider_slug)
+    let ctry = normalize_query(country)
+    let filter_active = prov is .Some(_) || ctry is .Some(_) || max_price is .Some(_) || in_stock_only
+    let summary_ready: bool = sql"SELECT count(*) AS n FROM gpu_summary".scalar<i64>()? > 0i64
+    let rows: Vec<GpuSummaryRow> = []
+    if !filter_active && summary_ready {
+        let q = "SELECT m.model_key, m.vendor, m.marketing_name, m.architecture, m.release_year, m.memory_per_gpu_gb, m.memory_type, m.memory_bandwidth_gbs, m.tdp_watts, m.form_factor, m.gpu_class, m.use_cases, m.summary, COALESCE(s.offers, 0) AS offers, COALESCE(s.providers, 0) AS providers, COALESCE(s.in_stock, 0) AS in_stock, s.lowest_usd_h, s.lowest_confirmed_usd_h, s.median_usd_h, to_char(s.last_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_checked FROM gpu_models m LEFT JOIN gpu_summary s ON s.model_key = m.model_key WHERE (?::text IS NULL OR lower(m.model_key) LIKE ? OR lower(m.marketing_name) LIKE ? OR lower(m.vendor) LIKE ? OR lower(m.architecture) LIKE ? OR CAST(COALESCE(m.memory_per_gpu_gb, 0) AS TEXT) LIKE ?) AND (?::text IS NULL OR m.gpu_class = ?) AND (?::text IS NULL OR lower(m.vendor) = lower(?)) AND (?::bigint IS NULL OR m.memory_per_gpu_gb >= ?) ORDER BY m.marketing_name ASC, m.model_key ASC"
+        let brs = sql.query_as<GpuBaseSummaryRow>(q, [
+            v_text_opt(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn),
+            v_text_opt(cls.clone()), v_text_opt(cls),
+            v_text_opt(vend.clone()), v_text_opt(vend),
+            v_i64_opt(memory_min), v_i64_opt(memory_min),
+        ])?
+        for b in brs {
+            if filter_active && b.offers == 0 { continue }
+            rows.push(GpuSummaryRow {
+                model_key: b.model_key.clone(), vendor: b.vendor.clone(), marketing_name: b.marketing_name.clone(),
+                architecture: b.architecture.clone(), release_year: b.release_year, memory_per_gpu_gb: b.memory_per_gpu_gb,
+                memory_type: b.memory_type.clone(), memory_bandwidth_gbs: b.memory_bandwidth_gbs, tdp_watts: b.tdp_watts,
+                form_factor: b.form_factor.clone(), gpu_class: b.gpu_class.clone(), use_cases: b.use_cases.clone(),
+                summary: b.summary.clone(), offers: b.offers, providers: b.providers, in_stock: b.in_stock,
+                lowest_usd_h: b.lowest_usd_h, lowest_confirmed_usd_h: b.lowest_confirmed_usd_h,
+                median_usd_h: b.median_usd_h, last_checked: if b.offers > 0 { b.last_checked } else { Option<str>.None },
+            })
+        }
+    } else {
+        let base_q = "SELECT m.model_key, m.vendor, m.marketing_name, m.architecture, m.release_year, m.memory_per_gpu_gb, m.memory_type, m.memory_bandwidth_gbs, m.tdp_watts, m.form_factor, m.gpu_class, m.use_cases, m.summary FROM gpu_models m WHERE (?::text IS NULL OR lower(m.model_key) LIKE ? OR lower(m.marketing_name) LIKE ? OR lower(m.vendor) LIKE ? OR lower(m.architecture) LIKE ? OR CAST(COALESCE(m.memory_per_gpu_gb, 0) AS TEXT) LIKE ?) AND (?::text IS NULL OR m.gpu_class = ?) AND (?::text IS NULL OR lower(m.vendor) = lower(?)) AND (?::bigint IS NULL OR m.memory_per_gpu_gb >= ?) ORDER BY m.marketing_name ASC, m.model_key ASC"
+        let bases = sql.query_as<GpuBaseRow>(base_q, [
+            v_text_opt(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn),
+            v_text_opt(cls.clone()), v_text_opt(cls),
+            v_text_opt(vend.clone()), v_text_opt(vend),
+            v_i64_opt(memory_min), v_i64_opt(memory_min),
+        ])?
+        let stats_rows = gpu_filtered_stats(prov.clone(), ctry.clone(), max_price, in_stock_only)?
+        let meds = gpu_medians_map(prov, ctry, max_price, in_stock_only)?
+        for b in bases {
+            let st_opt = find_filtered_stats(stats_rows.clone(), b.model_key.clone())
+            let .Some(st) = st_opt else {
+                if filter_active { continue }
+                rows.push(GpuSummaryRow {
+                    model_key: b.model_key.clone(), vendor: b.vendor.clone(), marketing_name: b.marketing_name.clone(),
+                    architecture: b.architecture.clone(), release_year: b.release_year, memory_per_gpu_gb: b.memory_per_gpu_gb,
+                    memory_type: b.memory_type.clone(), memory_bandwidth_gbs: b.memory_bandwidth_gbs, tdp_watts: b.tdp_watts,
+                    form_factor: b.form_factor.clone(), gpu_class: b.gpu_class.clone(), use_cases: b.use_cases.clone(),
+                    summary: b.summary.clone(), offers: 0, providers: 0, in_stock: 0,
+                    lowest_usd_h: Option<f64>.None, lowest_confirmed_usd_h: Option<f64>.None,
+                    median_usd_h: Option<f64>.None, last_checked: Option<str>.None,
+                })
+                continue
+            }
+            if st.offers == 0 {
+                if filter_active { continue }
+                rows.push(GpuSummaryRow {
+                    model_key: b.model_key.clone(), vendor: b.vendor.clone(), marketing_name: b.marketing_name.clone(),
+                    architecture: b.architecture.clone(), release_year: b.release_year, memory_per_gpu_gb: b.memory_per_gpu_gb,
+                    memory_type: b.memory_type.clone(), memory_bandwidth_gbs: b.memory_bandwidth_gbs, tdp_watts: b.tdp_watts,
+                    form_factor: b.form_factor.clone(), gpu_class: b.gpu_class.clone(), use_cases: b.use_cases.clone(),
+                    summary: b.summary.clone(), offers: 0, providers: 0, in_stock: 0,
+                    lowest_usd_h: Option<f64>.None, lowest_confirmed_usd_h: Option<f64>.None,
+                    median_usd_h: Option<f64>.None, last_checked: Option<str>.None,
+                })
+                continue
+            }
+            let med = median_from(meds.clone(), b.model_key.clone())
+            rows.push(GpuSummaryRow {
+                model_key: b.model_key.clone(), vendor: b.vendor.clone(), marketing_name: b.marketing_name.clone(),
+                architecture: b.architecture.clone(), release_year: b.release_year, memory_per_gpu_gb: b.memory_per_gpu_gb,
+                memory_type: b.memory_type.clone(), memory_bandwidth_gbs: b.memory_bandwidth_gbs, tdp_watts: b.tdp_watts,
+                form_factor: b.form_factor.clone(), gpu_class: b.gpu_class.clone(), use_cases: b.use_cases.clone(),
+                summary: b.summary.clone(), offers: st.offers, providers: st.providers, in_stock: st.in_stock,
+                lowest_usd_h: st.lowest_usd_h, lowest_confirmed_usd_h: st.lowest_confirmed_usd_h,
+                median_usd_h: med, last_checked: st.last_checked,
+            })
+        }
+    }
+    let sort_key: str = sort ?? "name"
+    if sort_key.eq("price_asc") {
+        rows.sort_by { a, b => cmp_gpu_price_asc(a, b) }
+    } else if sort_key.eq("price_desc") {
+        rows.sort_by { a, b => cmp_gpu_price_desc(a, b) }
+    } else if sort_key.eq("providers_desc") {
+        rows.sort_by { a, b => cmp_gpu_providers(a, b) }
+    } else if sort_key.eq("offers_desc") {
+        rows.sort_by { a, b => cmp_gpu_offers(a, b) }
+    } else if sort_key.eq("memory_desc") {
+        rows.sort_by { a, b => cmp_gpu_memory(a, b) }
+    }
+    slice_page_gpu(rows, limit, offset)
+}
+
+priv fn slice_page_gpu(rows: Vec<GpuSummaryRow>, limit: i64, offset: i64) -> Vec<GpuSummaryRow> {
+    let out: Vec<GpuSummaryRow> = []
+    let lim: u64 = if limit <= 0 { 100u64 } else { limit.to_u64() }
+    let start: u64 = if offset <= 0 { 0u64 } else { offset.to_u64() }
+    let i: u64 = start
+    while i < rows.len() && out.len() < lim {
+        out.push(rows[i].clone())
+        i += 1
+    }
+    out
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ProviderSummaryRow {
+    pub id: i64,
+    pub name: str,
+    pub slug: str,
+    pub website_url: str,
+    pub country_code: Option<str>,
+    pub provider_type: str,
+    pub tier: str,
+    pub api_kind: str,
+    pub hot: bool,
+    pub fetch_enabled: bool,
+    pub last_fetch_at: Option<str>,
+    pub last_success_at: Option<str>,
+    pub last_row_count: Option<i64>,
+    pub last_http_status: Option<i64>,
+    pub last_error: Option<str>,
+    pub gpu_models: i64,
+    pub offers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+}
+
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderBaseRow {
+    pub id: i64,
+    pub name: str,
+    pub slug: str,
+    pub website_url: str,
+    pub country_code: Option<str>,
+    pub provider_type: str,
+    pub tier: str,
+    pub api_kind: str,
+    pub hot: bool,
+    pub fetch_enabled: bool,
+    pub last_fetch_at: Option<str>,
+    pub last_success_at: Option<str>,
+    pub last_row_count: Option<i64>,
+    pub last_http_status: Option<i64>,
+    pub last_error: Option<str>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderStatsRow {
+    pub gpu_models: i64,
+    pub offers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+}
+
+priv fn load_provider_stats(pid: i64) -> ProviderStatsRow needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT COUNT(DISTINCT o.gpu_model_key) AS gpu_models, COUNT(*) AS offers, COALESCE(SUM(CASE WHEN o.available_bool = TRUE THEN 1 ELSE 0 END), 0) AS in_stock, MIN(CASE WHEN o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE) THEN o.per_gpu_usd_h END) AS lowest_usd_h FROM gpu_offers o WHERE o.stale = FALSE AND o.provider_id = ?"
+    sql.query_one<ProviderStatsRow>(q, [sql.int(pid)])?
+}
+
+priv fn build_provider_summary(b: ProviderBaseRow) -> ProviderSummaryRow needs { sql.Db } fails { sql.Error } {
+    let st = load_provider_stats(b.id)?
+    ProviderSummaryRow {
+        id: b.id,
+        name: b.name.clone(),
+        slug: b.slug.clone(),
+        website_url: b.website_url.clone(),
+        country_code: b.country_code.clone(),
+        provider_type: b.provider_type.clone(),
+        tier: b.tier.clone(),
+        api_kind: b.api_kind.clone(),
+        hot: b.hot,
+        fetch_enabled: b.fetch_enabled,
+        last_fetch_at: b.last_fetch_at.clone(),
+        last_success_at: b.last_success_at.clone(),
+        last_row_count: b.last_row_count,
+        last_http_status: b.last_http_status,
+        last_error: b.last_error.clone(),
+        gpu_models: st.gpu_models,
+        offers: st.offers,
+        in_stock: st.in_stock,
+        lowest_usd_h: st.lowest_usd_h,
+    }
+}
+
+priv fn cmp_provider_offers(a: ProviderSummaryRow, b: ProviderSummaryRow) -> Ordering {
+    let c = cmp_i64_desc(a.offers, b.offers)
+    if c == .Equal { cmp_str_asc(a.name, b.name) } else { c }
+}
+
+priv fn cmp_provider_models(a: ProviderSummaryRow, b: ProviderSummaryRow) -> Ordering {
+    let c = cmp_i64_desc(a.gpu_models, b.gpu_models)
+    if c == .Equal { cmp_str_asc(a.name, b.name) } else { c }
+}
+
+priv fn cmp_provider_price(a: ProviderSummaryRow, b: ProviderSummaryRow) -> Ordering {
+    let c = cmp_opt_f64(a.lowest_usd_h, b.lowest_usd_h)
+    if c == .Equal { cmp_str_asc(a.name, b.name) } else { c }
+}
+
+priv fn cmp_provider_id(a: ProviderSummaryRow, b: ProviderSummaryRow) -> Ordering {
+    if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal }
+}
+
+priv fn slice_page_provider(rows: Vec<ProviderSummaryRow>, limit: i64, offset: i64) -> Vec<ProviderSummaryRow> {
+    let out: Vec<ProviderSummaryRow> = []
+    let lim: u64 = if limit <= 0 { 100u64 } else { limit.to_u64() }
+    let start: u64 = if offset <= 0 { 0u64 } else { offset.to_u64() }
+    let i: u64 = start
+    while i < rows.len() && out.len() < lim {
+        out.push(rows[i].clone())
+        i += 1
+    }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderBaseSummaryRow {
+    pub id: i64,
+    pub name: str,
+    pub slug: str,
+    pub website_url: str,
+    pub country_code: Option<str>,
+    pub provider_type: str,
+    pub tier: str,
+    pub api_kind: str,
+    pub hot: bool,
+    pub fetch_enabled: bool,
+    pub last_fetch_at: Option<str>,
+    pub last_success_at: Option<str>,
+    pub last_row_count: Option<i64>,
+    pub last_http_status: Option<i64>,
+    pub last_error: Option<str>,
+    pub gpu_models: i64,
+    pub offers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderStatsGroupRow {
+    pub provider_id: i64,
+    pub gpu_models: i64,
+    pub offers: i64,
+    pub in_stock: i64,
+    pub lowest_usd_h: Option<f64>,
+}
+
+priv fn provider_stats_grouped() -> Vec<ProviderStatsGroupRow> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT o.provider_id, COUNT(DISTINCT o.gpu_model_key) AS gpu_models, COUNT(*) AS offers, COALESCE(SUM(CASE WHEN o.available_bool = TRUE THEN 1 ELSE 0 END), 0) AS in_stock, MIN(CASE WHEN o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE) THEN o.per_gpu_usd_h END) AS lowest_usd_h FROM gpu_offers o WHERE o.stale = FALSE GROUP BY o.provider_id"
+    sql.query_as<ProviderStatsGroupRow>(q, [])?
+}
+
+priv fn find_provider_stats(rows: Vec<ProviderStatsGroupRow>, pid: i64) -> ProviderStatsRow {
+    for r in rows {
+        if r.provider_id == pid {
+            return ProviderStatsRow { gpu_models: r.gpu_models, offers: r.offers, in_stock: r.in_stock, lowest_usd_h: r.lowest_usd_h }
+        }
+    }
+    ProviderStatsRow { gpu_models: 0, offers: 0, in_stock: 0, lowest_usd_h: Option<f64>.None }
+}
+
+priv fn build_provider_summary_row(b: ProviderBaseRow, st: ProviderStatsRow) -> ProviderSummaryRow {
+    ProviderSummaryRow {
+        id: b.id, name: b.name.clone(), slug: b.slug.clone(), website_url: b.website_url.clone(),
+        country_code: b.country_code.clone(), provider_type: b.provider_type.clone(), tier: b.tier.clone(),
+        api_kind: b.api_kind.clone(), hot: b.hot, fetch_enabled: b.fetch_enabled,
+        last_fetch_at: b.last_fetch_at.clone(), last_success_at: b.last_success_at.clone(),
+        last_row_count: b.last_row_count, last_http_status: b.last_http_status, last_error: b.last_error.clone(),
+        gpu_models: st.gpu_models, offers: st.offers, in_stock: st.in_stock, lowest_usd_h: st.lowest_usd_h,
+    }
+}
+
+pub fn provider_summaries(q: Option<str>, country: Option<str>, provider_type: Option<str>, api_kind: Option<str>, sort: Option<str>, limit: i64, offset: i64) -> Vec<ProviderSummaryRow> needs { sql.Db } fails { sql.Error } {
+    let qn = normalize_query(q)
+    let ctry = normalize_query(country)
+    let ptype = normalize_query(provider_type)
+    let kind = normalize_query(api_kind)
+    let summary_ready: bool = sql"SELECT count(*) AS n FROM provider_summary".scalar<i64>()? > 0i64
+    let rows: Vec<ProviderSummaryRow> = []
+    if summary_ready {
+        let q = "SELECT p.id, p.name, p.slug, p.website_url, p.country_code, p.provider_type, p.tier, p.api_kind, p.hot, p.fetch_enabled, to_char(p.last_fetch_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_fetch_at, to_char(p.last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_success_at, p.last_row_count, p.last_http_status, p.last_error, COALESCE(s.gpu_models, 0) AS gpu_models, COALESCE(s.offers, 0) AS offers, COALESCE(s.in_stock, 0) AS in_stock, s.lowest_usd_h FROM providers p LEFT JOIN provider_summary s ON s.provider_id = p.id WHERE (?::text IS NULL OR lower(p.name) LIKE ? OR lower(p.slug) LIKE ? OR lower(COALESCE(p.country_code, '')) LIKE ? OR lower(p.provider_type) LIKE ?) AND (?::text IS NULL OR p.country_code = ?) AND (?::text IS NULL OR p.provider_type = ?) AND (?::text IS NULL OR p.api_kind = ?) ORDER BY lower(p.name) ASC, p.id ASC"
+        let brs = sql.query_as<ProviderBaseSummaryRow>(q, [
+            v_text_opt(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn),
+            v_text_opt(ctry.clone()), v_text_opt(ctry),
+            v_text_opt(ptype.clone()), v_text_opt(ptype),
+            v_text_opt(kind.clone()), v_text_opt(kind),
+        ])?
+        for b in brs {
+            rows.push(ProviderSummaryRow {
+                id: b.id, name: b.name.clone(), slug: b.slug.clone(), website_url: b.website_url.clone(),
+                country_code: b.country_code.clone(), provider_type: b.provider_type.clone(), tier: b.tier.clone(),
+                api_kind: b.api_kind.clone(), hot: b.hot, fetch_enabled: b.fetch_enabled,
+                last_fetch_at: b.last_fetch_at.clone(), last_success_at: b.last_success_at.clone(),
+                last_row_count: b.last_row_count, last_http_status: b.last_http_status, last_error: b.last_error.clone(),
+                gpu_models: b.gpu_models, offers: b.offers, in_stock: b.in_stock, lowest_usd_h: b.lowest_usd_h,
+            })
+        }
+    } else {
+        let base_q = "SELECT p.id, p.name, p.slug, p.website_url, p.country_code, p.provider_type, p.tier, p.api_kind, p.hot, p.fetch_enabled, to_char(p.last_fetch_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_fetch_at, to_char(p.last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_success_at, p.last_row_count, p.last_http_status, p.last_error FROM providers p WHERE (?::text IS NULL OR lower(p.name) LIKE ? OR lower(p.slug) LIKE ? OR lower(COALESCE(p.country_code, '')) LIKE ? OR lower(p.provider_type) LIKE ?) AND (?::text IS NULL OR p.country_code = ?) AND (?::text IS NULL OR p.provider_type = ?) AND (?::text IS NULL OR p.api_kind = ?) ORDER BY lower(p.name) ASC, p.id ASC"
+        let bases = sql.query_as<ProviderBaseRow>(base_q, [
+            v_text_opt(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn.clone()), like_pat(qn),
+            v_text_opt(ctry.clone()), v_text_opt(ctry),
+            v_text_opt(ptype.clone()), v_text_opt(ptype),
+            v_text_opt(kind.clone()), v_text_opt(kind),
+        ])?
+        let stats = provider_stats_grouped()?
+        for b in bases {
+            let st = find_provider_stats(stats.clone(), b.id)
+            rows.push(build_provider_summary_row(b, st))
+        }
+    }
+    let sort_key: str = sort ?? "name"
+    if sort_key.eq("offers_desc") {
+        rows.sort_by { a, b => cmp_provider_offers(a, b) }
+    } else if sort_key.eq("gpu_models_desc") {
+        rows.sort_by { a, b => cmp_provider_models(a, b) }
+    } else if sort_key.eq("price_asc") {
+        rows.sort_by { a, b => cmp_provider_price(a, b) }
+    } else if sort_key.eq("id") {
+        rows.sort_by { a, b => cmp_provider_id(a, b) }
+    }
+    slice_page_provider(rows, limit, offset)
+}
+
+pub fn provider_summary_by_slug(slug: str) -> Option<ProviderSummaryRow> needs { sql.Db } fails { sql.Error } {
+    let summary_ready: bool = sql"SELECT count(*) AS n FROM provider_summary".scalar<i64>()? > 0i64
+    if summary_ready {
+        let q = "SELECT p.id, p.name, p.slug, p.website_url, p.country_code, p.provider_type, p.tier, p.api_kind, p.hot, p.fetch_enabled, to_char(p.last_fetch_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_fetch_at, to_char(p.last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_success_at, p.last_row_count, p.last_http_status, p.last_error, COALESCE(s.gpu_models, 0) AS gpu_models, COALESCE(s.offers, 0) AS offers, COALESCE(s.in_stock, 0) AS in_stock, s.lowest_usd_h FROM providers p LEFT JOIN provider_summary s ON s.provider_id = p.id WHERE p.slug = ? LIMIT 1"
+        let found = sql.query_opt<ProviderBaseSummaryRow>(q, [sql.text(slug)])?
+        return match found {
+            .Some(b) => .Some(ProviderSummaryRow {
+                id: b.id, name: b.name.clone(), slug: b.slug.clone(), website_url: b.website_url.clone(),
+                country_code: b.country_code.clone(), provider_type: b.provider_type.clone(), tier: b.tier.clone(),
+                api_kind: b.api_kind.clone(), hot: b.hot, fetch_enabled: b.fetch_enabled,
+                last_fetch_at: b.last_fetch_at.clone(), last_success_at: b.last_success_at.clone(),
+                last_row_count: b.last_row_count, last_http_status: b.last_http_status, last_error: b.last_error.clone(),
+                gpu_models: b.gpu_models, offers: b.offers, in_stock: b.in_stock, lowest_usd_h: b.lowest_usd_h,
+            }),
+            .None => Option<ProviderSummaryRow>.None,
+        }
+    }
+    let q = "SELECT p.id, p.name, p.slug, p.website_url, p.country_code, p.provider_type, p.tier, p.api_kind, p.hot, p.fetch_enabled, to_char(p.last_fetch_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_fetch_at, to_char(p.last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_success_at, p.last_row_count, p.last_http_status, p.last_error FROM providers p WHERE p.slug = ? LIMIT 1"
+    let found = sql.query_opt<ProviderBaseRow>(q, [sql.text(slug)])?
+    match found {
+        .Some(b) => {
+            let st = load_provider_stats(b.id)?
+            .Some(build_provider_summary_row(b, st))
+        }
+        .None => Option<ProviderSummaryRow>.None,
+    }
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct DailySnapshotRow {
+    pub gpu_model_key: str,
+    pub day: str,
+    pub lowest_usd_h: Option<f64>,
+    pub median_usd_h: Option<f64>,
+    pub providers: i64,
+    pub offers: i64,
+    pub in_stock_offers: i64,
+    pub computed_at: str,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct SnapshotAgg {
+    pub lowest_usd_h: Option<f64>,
+    pub offers: i64,
+    pub in_stock_offers: i64,
+    pub providers: i64,
+}
+
+/// Recompute one GPU's daily snapshot from current live offers. Returns true when a row was written.
+pub fn refresh_gpu_snapshot(gpu_key: str, day: str, computed_at: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let agg = sql"SELECT MIN(CASE WHEN billing = 'on_demand' AND per_gpu_usd_h > 0 AND (availability_known = FALSE OR available_bool IS NULL OR available_bool = TRUE) THEN per_gpu_usd_h END) AS lowest_usd_h, COUNT(*) AS offers, COALESCE(SUM(CASE WHEN available_bool = TRUE THEN 1 ELSE 0 END), 0) AS in_stock_offers, COUNT(DISTINCT provider_id) AS providers FROM gpu_offers WHERE stale = FALSE AND gpu_model_key = ${gpu_key}".query_opt<SnapshotAgg>()?
+    let .Some(a) = agg else { return false }
+    if a.offers == 0 { return false }
+    let med = median_for_gpu(gpu_key)?
+    let lowest_v = match a.lowest_usd_h { .Some(v) => sql.real(v), .None => sql.null() }
+    let med_v = match med { .Some(v) => sql.real(v), .None => sql.null() }
+    let _ = sql.exec(
+        "INSERT INTO gpu_daily_snapshots(gpu_model_key, day, lowest_usd_h, median_usd_h, providers, offers, in_stock_offers, computed_at) VALUES (?, ?::date, ?, ?, ?, ?, ?, ?::timestamptz) ON CONFLICT(gpu_model_key, day) DO UPDATE SET lowest_usd_h=excluded.lowest_usd_h, median_usd_h=excluded.median_usd_h, providers=excluded.providers, offers=excluded.offers, in_stock_offers=excluded.in_stock_offers, computed_at=excluded.computed_at",
+        [sql.text(gpu_key), sql.text(day), lowest_v, med_v, sql.int(a.providers), sql.int(a.offers), sql.int(a.in_stock_offers), sql.text(computed_at)],
+    )?
+    true
+}
+
+/// Refresh daily snapshots for every GPU with live offers. Returns rows written.
+pub fn refresh_daily_snapshots(now: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    let day = if now.len() >= 10u64 { now[0..10].clone() } else { now.clone() }
+    let keys = gpu_model_keys()?
+    let n: u64 = 0
+    for k in keys {
+        let done = refresh_gpu_snapshot(k.model_key, day.clone(), now.clone())?
+        if done { n += 1 }
+    }
+    n
+}
+
+/// Daily snapshot rows for one GPU over the last `days` days (oldest first).
+pub fn snapshot_rows(gpu_key: str, days: i64) -> Vec<DailySnapshotRow> needs { sql.Db } fails { sql.Error } {
+    let lim: i64 = if days <= 0 { 90 } else { days }
+    let sql_text = "SELECT gpu_model_key, day, lowest_usd_h, median_usd_h, providers, offers, in_stock_offers, to_char(computed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS computed_at FROM (SELECT gpu_model_key, day, lowest_usd_h, median_usd_h, providers, offers, in_stock_offers, computed_at FROM gpu_daily_snapshots WHERE gpu_model_key = ? ORDER BY day DESC LIMIT ?) ORDER BY day ASC"
+    sql.query_as<DailySnapshotRow>(sql_text, [sql.text(gpu_key), sql.int(lim)])?
+}
+
+pub fn latest_snapshots() -> Vec<DailySnapshotRow> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT s.gpu_model_key, s.day, s.lowest_usd_h, s.median_usd_h, s.providers, s.offers, s.in_stock_offers, to_char(s.computed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS computed_at FROM gpu_daily_snapshots s JOIN (SELECT gpu_model_key, MAX(day) AS md FROM gpu_daily_snapshots GROUP BY gpu_model_key) x ON x.gpu_model_key = s.gpu_model_key AND s.day = x.md ORDER BY s.gpu_model_key ASC"
+    sql.query_as<DailySnapshotRow>(sql_text, [])?
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct MoverRow {
+    pub gpu_model_key: str,
+    pub marketing_name: str,
+    pub old_median_usd_h: f64,
+    pub new_median_usd_h: f64,
+    pub pct_change: f64,
+    pub latest_day: str,
+    pub base_day: str,
+}
+
+pub fn market_movers(days: i64, limit: i64) -> Vec<MoverRow> needs { sql.Db } fails { sql.Error } {
+    let n: i64 = if days <= 0 { 7 } else { days }
+    let lim: i64 = if limit <= 0 { 20 } else { limit }
+    let sql_text = "WITH latest AS (SELECT s.gpu_model_key AS gpu_model_key, s.day AS max_day, s.median_usd_h AS median_usd_h FROM gpu_daily_snapshots s JOIN (SELECT gpu_model_key, MAX(day) AS md FROM gpu_daily_snapshots GROUP BY gpu_model_key) x ON x.gpu_model_key = s.gpu_model_key AND s.day = x.md), base AS (SELECT s.gpu_model_key AS gpu_model_key, MAX(s.day) AS base_day FROM gpu_daily_snapshots s JOIN latest l ON l.gpu_model_key = s.gpu_model_key WHERE s.day <= (l.max_day - ?::int) AND s.median_usd_h IS NOT NULL GROUP BY s.gpu_model_key) SELECT l.gpu_model_key, m.marketing_name, b.median_usd_h AS old_median_usd_h, l.median_usd_h AS new_median_usd_h, (((l.median_usd_h - b.median_usd_h) / b.median_usd_h) * 100.0)::double precision AS pct_change, l.max_day AS latest_day, b.day AS base_day FROM latest l JOIN base bd ON bd.gpu_model_key = l.gpu_model_key JOIN gpu_daily_snapshots b ON b.gpu_model_key = bd.gpu_model_key AND b.day = bd.base_day JOIN gpu_models m ON m.model_key = l.gpu_model_key WHERE b.median_usd_h IS NOT NULL AND b.median_usd_h > 0 AND l.median_usd_h IS NOT NULL ORDER BY pct_change ASC, l.gpu_model_key ASC LIMIT ?"
+    sql.query_as<MoverRow>(sql_text, [sql.int(n), sql.int(lim)])?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct MarketCountsRow {
+    pub gpus_tracked: i64,
+    pub offers_tracked: i64,
+    pub providers_reporting: i64,
+}
+
+pub fn market_counts() -> MarketCountsRow needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT (SELECT COUNT(*) FROM gpu_models) AS gpus_tracked, (SELECT COUNT(*) FROM gpu_offers WHERE stale = FALSE) AS offers_tracked, (SELECT COUNT(DISTINCT provider_id) FROM gpu_offers WHERE stale = FALSE) AS providers_reporting"
+    sql.query_one<MarketCountsRow>(sql_text, [])?
+}
+
+// ---------------------------------------------------------------------------
+// Phase 13 nice-to-have data helpers: availability history and provider gaps.
+// ---------------------------------------------------------------------------
+
+@derive(sql.Row, Eq, Show)
+pub struct AvailPctRow {
+    pub pct: Option<f64>,
+}
+
+/// Average share of live offers reporting in-stock across stored daily snapshots.
+pub fn availability_pct(gpu_key: str, days: i64) -> Option<f64> needs { sql.Db } fails { sql.Error } {
+    let lim: i64 = if days <= 0 { 90 } else { days }
+    let q = "SELECT (AVG(CASE WHEN offers > 0 THEN (100.0 * in_stock_offers / offers)::double precision END))::double precision AS pct FROM (SELECT in_stock_offers, offers FROM gpu_daily_snapshots WHERE gpu_model_key = ? ORDER BY day DESC LIMIT ?)"
+    let row = sql.query_opt<AvailPctRow>(q, [sql.text(gpu_key), sql.int(lim)])?
+    match row { .Some(r) => r.pct, .None => Option<f64>.None }
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ProviderGapRow {
+    pub provider_slug: str,
+    pub provider_name: str,
+    pub comparable_models: i64,
+    pub gap_pct: f64,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderGpuPriceRow {
+    pub gpu_model_key: str,
+    pub per_gpu_usd_h: f64,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ModelMedianRow {
+    pub model_key: str,
+    pub median_usd_h: Option<f64>,
+}
+
+priv fn median_from(meds: Vec<ModelMedianRow>, key: str) -> Option<f64> {
+    for m in meds {
+        if m.model_key.eq(key) { return m.median_usd_h }
+    }
+    Option<f64>.None
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderGpuSampleRow {
+    pub provider_id: i64,
+    pub gpu_model_key: str,
+    pub per_gpu_usd_h: f64,
+}
+
+priv fn all_gpu_medians() -> Vec<ModelMedianRow> needs { sql.Db } fails { sql.Error } {
+    let ready: bool = sql"SELECT count(*) AS n FROM gpu_summary WHERE median_usd_h IS NOT NULL".scalar<i64>()? > 0i64
+    if ready {
+        let rows = sql.query_as<ModelMedianRow>("SELECT model_key, median_usd_h FROM gpu_summary WHERE median_usd_h IS NOT NULL ORDER BY model_key", [])?
+        return rows
+    }
+    gpu_medians_map(.None, .None, .None, false)?
+}
+
+/// Provider's typical gap vs market median across at least `min_models` comparable GPU models.
+/// Negative gap means the provider prices below the market median. Best (most negative) first.
+pub fn provider_gaps(min_models: i64) -> Vec<ProviderGapRow> needs { sql.Db } fails { sql.Error } {
+    let min_n: i64 = if min_models <= 0 { 3 } else { min_models }
+    let meds = all_gpu_medians()?
+    let q = "SELECT o.provider_id, o.gpu_model_key, o.per_gpu_usd_h FROM gpu_offers o WHERE o.stale = FALSE AND o.gpu_model_key IS NOT NULL AND o.billing = 'on_demand' AND o.per_gpu_usd_h > 0 AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE) ORDER BY o.provider_id ASC, o.gpu_model_key ASC"
+    let samples = sql.query_as<ProviderGpuSampleRow>(q, [])?
+    // One pass over samples sorted by (provider_id, gpu_model_key): compute per-provider-medium
+    // gap vs market median for every comparable GPU, then provider median gap.
+    let gaps: Vec<f64> = []
+    let cur_pid: i64 = -1
+    let cur_key = ""
+    let cur_prices: Vec<f64> = []
+    // per-provider results: pid, comparable_models, median_gap
+    let prov_results: Vec<(i64, i64, f64)> = []
+    for sm in samples {
+        if cur_pid >= 0 && (sm.provider_id != cur_pid || !sm.gpu_model_key.eq(cur_key.clone())) {
+            // flush current (provider, gpu) group
+            let pv = cur_prices.clone()
+            match gpuvista.domain.median_f64(mut pv) {
+                .Some(pmed) => {
+                    match median_from(meds.clone(), cur_key.clone()) {
+                        .Some(mm) => if mm > 0.0 { gaps.push(((pmed - mm) / mm) * 100.0) },
+                        .None => (),
+                    }
+                }
+                .None => (),
+            }
+            cur_prices = []
+            if sm.provider_id != cur_pid {
+                if gaps.len().to_i64() >= min_n {
+                    let gv = gaps.clone()
+                    match gpuvista.domain.median_f64(mut gv) {
+                        .Some(g) => prov_results.push((cur_pid, gaps.len().to_i64(), g)),
+                        .None => (),
+                    }
+                }
+                gaps = []
+                cur_pid = sm.provider_id
+            }
+            cur_key = sm.gpu_model_key.clone()
+        } else if cur_pid < 0 {
+            cur_pid = sm.provider_id
+            cur_key = sm.gpu_model_key.clone()
+        }
+        cur_prices.push(sm.per_gpu_usd_h)
+    }
+    if cur_pid >= 0 {
+        let pv = cur_prices.clone()
+        match gpuvista.domain.median_f64(mut pv) {
+            .Some(pmed) => {
+                match median_from(meds.clone(), cur_key.clone()) {
+                    .Some(mm) => if mm > 0.0 { gaps.push(((pmed - mm) / mm) * 100.0) },
+                    .None => (),
+                }
+            }
+            .None => (),
+        }
+        if gaps.len().to_i64() >= min_n {
+            let gv = gaps.clone()
+            match gpuvista.domain.median_f64(mut gv) {
+                .Some(g) => prov_results.push((cur_pid, gaps.len().to_i64(), g)),
+                .None => (),
+            }
+        }
+    }
+    let provs = provider_summaries(.None, .None, .None, .None, .Some("name"), 500, 0)?
+    let out: Vec<ProviderGapRow> = []
+    for p in provs {
+        for r in prov_results.clone() {
+            if r.0 == p.id {
+                out.push(ProviderGapRow { provider_slug: p.slug.clone(), provider_name: p.name.clone(), comparable_models: r.1, gap_pct: r.2 })
+            }
+        }
+    }
+    out.sort_by { a, b => if a.gap_pct < b.gap_pct { .Less } else if a.gap_pct > b.gap_pct { .Greater } else { cmp_str_asc(a.provider_name, b.provider_name) } }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Production hardening helpers: maintenance, counts, runtime monitoring.
+// ---------------------------------------------------------------------------
+
+@derive(sql.Row, Eq, Show)
+pub struct CountRow {
+    pub n: i64,
+}
+
+/// Mark any live offer not seen since `cutoff` as stale (provider outage / disabled source).
+pub fn sweep_stale_before(cutoff: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("UPDATE gpu_offers SET stale = TRUE WHERE stale = FALSE AND last_seen_at < ?::timestamptz", [sql.text(cutoff)])?
+}
+
+pub fn prune_history(cutoff: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("DELETE FROM price_history WHERE recorded_at < ?::timestamptz", [sql.text(cutoff)])?
+}
+
+pub fn prune_snapshots(cutoff_day: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("DELETE FROM gpu_daily_snapshots WHERE day < ?::date", [sql.text(cutoff_day)])?
+}
+
+pub fn prune_provider_payloads(cutoff: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("DELETE FROM provider_payloads WHERE fetched_at < ?::timestamptz", [sql.text(cutoff)])?
+}
+
+pub fn prune_fetch_runs(cutoff: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("DELETE FROM fetch_runs WHERE started_at < ?::timestamptz", [sql.text(cutoff)])?
+}
+
+pub fn set_setting_text(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO app_settings(setting_key, setting_value, updated_at) VALUES (?, ?, now()) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = now()",
+        [sql.text(key), sql.text(value)],
+    )?
+}
+
+/// Count live offers matching the detail/provider/deal filters.
+pub fn count_offers_filtered(gpu_key: Option<str>, provider_slug: Option<str>, billing: Option<str>, available_mode: Option<str>, max_price: Option<f64>, country: Option<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT COUNT(*) AS n FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND (?::text IS NULL OR o.gpu_model_key = ?) AND (?::text IS NULL OR p.slug = ?) AND (?::text IS NULL OR o.billing = ?) AND (?::text IS NULL OR ?::text = 'all' OR (?::text = 'in_stock' AND o.available_bool = TRUE) OR (?::text = 'hide_sold_out' AND (o.availability_known = FALSE OR o.available_bool IS NULL OR o.available_bool = TRUE))) AND (?::double precision IS NULL OR o.per_gpu_usd_h <= ?) AND (?::text IS NULL OR o.country_code = ?)"
+    sql.query_one<CountRow>(q, [
+        v_text_opt(gpu_key.clone()), v_text_opt(gpu_key),
+        v_text_opt(provider_slug.clone()), v_text_opt(provider_slug),
+        v_text_opt(billing.clone()), v_text_opt(billing),
+        v_text_opt(available_mode.clone()), v_text_opt(available_mode.clone()), v_text_opt(available_mode.clone()), v_text_opt(available_mode),
+        v_f64_opt(max_price), v_f64_opt(max_price),
+        v_text_opt(country.clone()), v_text_opt(country),
+    ])?.n
+}
+
+pub fn count_multi_gpu_offers() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) AS n FROM gpu_offers WHERE stale = FALSE AND gpu_count >= 2".query_one<CountRow>()?.n
+}
+
+pub fn list_multi_gpu_offers(limit: i64, offset: i64) -> Vec<OfferListRow> needs { sql.Db } fails { sql.Error } {
+    let sql_text = "SELECT o.id, p.name AS provider, p.slug AS provider_slug, p.website_url AS provider_website_url, o.gpu_model_key, o.config_label, o.sku, o.gpu_count, o.billing, o.per_gpu_usd_h, o.total_usd_h, o.available_bool, o.availability_known, o.stock_label, o.region_label, o.country_code, o.vcpus, o.ram_gb, o.storage_gb, o.offer_url, o.source, to_char(o.fetched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS fetched_at, to_char(o.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_seen_at FROM gpu_offers o JOIN providers p ON p.id = o.provider_id WHERE o.stale = FALSE AND o.gpu_count >= 2 ORDER BY (o.per_gpu_usd_h IS NULL) ASC, o.per_gpu_usd_h ASC, o.id ASC LIMIT ? OFFSET ?"
+    sql.query_as<OfferListRow>(sql_text, [sql.int(limit), sql.int(offset)])?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct VersionRow {
+    pub v: i64,
+}
+
+/// Highest applied migration version recorded in schema_migrations.
+pub fn applied_schema_version() -> i64 needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations"
+    sql.query_one<VersionRow>(q, [])?.v
+}
+
+pub fn count_live_offers() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) AS n FROM gpu_offers WHERE stale = FALSE".query_one<CountRow>()?.n
+}
+
+/// Store a bounded provider-level payload once per fetch (not per offer).
+pub fn insert_provider_payload(provider_id: i64, fetch_run_id: i64, payload_json: str, now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let n: i64 = payload_json.len().to_i64()
+    let r = sql"INSERT INTO provider_payloads(provider_id, fetch_run_id, payload_json, payload_bytes, fetched_at) VALUES (${provider_id}, ${fetch_run_id}, ${payload_json}::jsonb, ${n}, ${now}::timestamptz) RETURNING id".query_one<IdRow>()?
+    r.id
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 scheduler hardening: leader lease, job queue, FX, summaries, alerts.
+// ---------------------------------------------------------------------------
+
+@derive(sql.Row, Eq, Show)
+pub struct LeaseRow {
+    pub leader_id: Option<str>,
+}
+
+/// Acquire or renew the scheduler leader lease. Returns true only when this leader holds it.
+pub fn acquire_scheduler_lease(leader_id: str, lease_secs: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let ttl: i64 = if lease_secs < 1 { 1 } else { lease_secs }
+    let q = "UPDATE scheduler_lease SET leader_id = ?, acquired_at = CASE WHEN leader_id = ? THEN COALESCE(acquired_at, now()) ELSE now() END, expires_at = now() + (?::bigint * interval '1 second'), heartbeat_at = now() WHERE name = 'scheduler' AND (leader_id = ? OR leader_id IS NULL OR expires_at IS NULL OR expires_at < now()) RETURNING leader_id"
+    let found = sql.query_opt<LeaseRow>(q, [sql.text(leader_id.clone()), sql.text(leader_id.clone()), sql.int(ttl), sql.text(leader_id)])?
+    found is .Some(_)
+}
+
+/// Voluntarily release the leader lease (used by tests / graceful stop).
+pub fn release_scheduler_lease(leader_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("UPDATE scheduler_lease SET expires_at = now() - interval '1 second', heartbeat_at = now() WHERE name = 'scheduler' AND leader_id = ?", [sql.text(leader_id)])?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct LeaseStatusRow {
+    pub leader_id: Option<str>,
+    pub remaining_secs: Option<i64>,
+}
+
+pub fn scheduler_lease_status() -> Option<LeaseStatusRow> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT leader_id, (EXTRACT(EPOCH FROM (expires_at - now())))::bigint AS remaining_secs FROM scheduler_lease WHERE name = 'scheduler'"
+    sql.query_opt<LeaseStatusRow>(q, [])?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct FetchJobRow {
+    pub job_id: i64,
+    pub provider_id: i64,
+    pub attempts: i64,
+    pub hot: bool,
+}
+
+/// Ensure every enabled provider has a fetch_jobs row; due at last_fetch + cadence (or now).
+pub fn ensure_fetch_jobs(now: str, hot_mins: i64, fetch_mins: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let q = "INSERT INTO fetch_jobs(provider_id, due_at, status) SELECT p.id, COALESCE(p.last_fetch_at + ((CASE WHEN p.hot THEN ?::bigint ELSE ?::bigint END) * interval '1 minute'), ?::timestamptz), 'pending' FROM providers p WHERE p.fetch_enabled = TRUE ON CONFLICT(provider_id) DO NOTHING"
+    sql.exec(q, [sql.int(hot_mins), sql.int(fetch_mins), sql.text(now)])?
+}
+
+/// Claim up to `limit` due jobs with FOR UPDATE SKIP LOCKED (hot providers first).
+pub fn claim_fetch_jobs(worker_id: str, limit: i64, lock_secs: i64) -> Vec<FetchJobRow> needs { sql.Db } fails { sql.Error } {
+    let lim: i64 = if limit < 1 { 1 } else { limit }
+    let ttl: i64 = if lock_secs < 1 { 1 } else { lock_secs }
+    let q = "WITH picked AS (SELECT j.id FROM fetch_jobs j JOIN providers p ON p.id = j.provider_id WHERE p.fetch_enabled = TRUE AND ((j.status IN ('pending', 'failed') AND j.due_at <= now()) OR (j.status = 'running' AND j.locked_until IS NOT NULL AND j.locked_until < now())) ORDER BY p.hot DESC, j.due_at ASC, j.id ASC FOR UPDATE OF j SKIP LOCKED LIMIT ?), upd AS (UPDATE fetch_jobs j SET status = 'running', locked_by = ?, locked_until = now() + (?::bigint * interval '1 second'), attempts = j.attempts + 1, updated_at = now() FROM picked WHERE j.id = picked.id RETURNING j.id, j.provider_id, j.attempts, j.due_at) SELECT u.id AS job_id, u.provider_id, u.attempts, p.hot FROM upd u JOIN providers p ON p.id = u.provider_id ORDER BY p.hot DESC, u.due_at ASC, u.id ASC"
+    sql.query_as<FetchJobRow>(q, [sql.int(lim), sql.text(worker_id), sql.int(ttl)])?
+}
+
+/// Complete a claimed job: ok reschedules at next_due_at; error marks failed with retry due.
+pub fn finish_fetch_job(job_id: i64, ok: bool, next_due_at: str, error_text: Option<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let ok_v: sql.Val = sql.bool(ok)
+    let er: sql.Val = match error_text { .Some(v) => sql.text(v), .None => sql.null() }
+    sql.exec("UPDATE fetch_jobs SET status = CASE WHEN ? THEN 'pending' ELSE 'failed' END, due_at = ?::timestamptz, locked_by = NULL, locked_until = NULL, last_error = ?, updated_at = now() WHERE id = ?", [ok_v, sql.text(next_due_at), er, sql.int(job_id)])?
+}
+
+pub fn count_fetch_jobs_due() -> i64 needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT COUNT(*) AS n FROM fetch_jobs j JOIN providers p ON p.id = j.provider_id WHERE p.fetch_enabled = TRUE AND ((j.status IN ('pending', 'failed') AND j.due_at <= now()) OR (j.status = 'running' AND j.locked_until IS NOT NULL AND j.locked_until < now()))"
+    sql.query_one<CountRow>(q, [])?.n
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProviderMetricRow {
+    pub slug: str,
+    pub last_http_status: Option<i64>,
+    pub last_success_at: Option<str>,
+    pub last_row_count: Option<i64>,
+    pub consecutive_zero_cycles: i64,
+    pub last_fetch_at: Option<str>,
+    pub last_error: Option<str>,
+    pub last_run_status: Option<str>,
+    pub last_run_duration_ms: Option<i64>,
+    pub last_run_rows: Option<i64>,
+    pub last_run_http_status: Option<i64>,
+}
+
+/// Per-provider metrics joined with the latest fetch_run row.
+pub fn provider_metrics() -> Vec<ProviderMetricRow> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT p.slug, p.last_http_status, to_char(p.last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_success_at, p.last_row_count, p.consecutive_zero_cycles, to_char(p.last_fetch_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_fetch_at, p.last_error, r.status AS last_run_status, r.duration_ms AS last_run_duration_ms, r.rows_upserted AS last_run_rows, r.http_status AS last_run_http_status FROM providers p LEFT JOIN LATERAL (SELECT status, duration_ms, rows_upserted, http_status FROM fetch_runs WHERE provider_id = p.id ORDER BY id DESC LIMIT 1) r ON TRUE ORDER BY p.slug ASC"
+    sql.query_as<ProviderMetricRow>(q, [])?
+}
+
+pub fn upsert_fx_rate(currency: str, usd_per_unit: f64, source: str, rate_date: str, fetched_at: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec("INSERT INTO fx_rates(currency, usd_per_unit, source, rate_date, fetched_at) VALUES (?, ?, ?, ?::date, ?::timestamptz) ON CONFLICT(currency) DO UPDATE SET usd_per_unit=excluded.usd_per_unit, source=excluded.source, rate_date=excluded.rate_date, fetched_at=excluded.fetched_at", [sql.text(currency), sql.real(usd_per_unit), sql.text(source), sql.text(rate_date), sql.text(fetched_at)])?
+}
+
+pub fn fx_last_rate_date() -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_char(MAX(rate_date), 'YYYY-MM-DD') AS d FROM fx_rates WHERE source != 'fixed'".scalar_opt<str>()?
+}
+
+pub fn fx_rate_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) AS n FROM fx_rates WHERE source != 'fixed'".scalar<i64>()?
+}
+
+/// Dedupe/recovery gate for alerts stored in app_settings. Returns true when a message should be sent.
+pub fn alert_gate(key: str, now_ns: i64, active: bool, repeat_secs: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let akey = "alert_active:${key}"
+    let lkey = "alert_last_sent:${key}"
+    let prev_raw = setting_text(akey.clone(), "0")?
+    let prev = prev_raw.eq("1")
+    let last_raw = setting_text(lkey.clone(), "0")?
+    let last = std.num.parse_i64(last_raw) catch { _ => 0i64 }
+    let repeat_ns: i64 = repeat_secs * 1_000_000_000i64
+    let send = if active {
+        if !prev { true } else if now_ns - last >= repeat_ns { true } else { false }
+    } else { prev }
+    if send {
+        let v: str = if active { "1" } else { "0" }
+        set_setting_text(akey, v)?
+        set_setting_text(lkey, "${now_ns}")?
+    }
+    send
+}
+
+/// Refresh materialized summary tables from live offers (once per scheduler pass).
+pub fn refresh_summary_tables(now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let day = if now.len() >= 10u64 { now[0..10].clone() } else { now.clone() }
+    let keys = gpu_model_keys()?
+    let medians: Vec<f64> = []
+    let active_gpus: i64 = 0
+    for k in keys {
+        let st = load_gpu_stats_filtered(k.model_key.clone(), .None, .None, .None, false)?
+        let med = if st.offers > 0 { median_for_gpu(k.model_key.clone())? } else { Option<f64>.None }
+        if st.offers > 0 { active_gpus += 1 }
+        match med { .Some(v) => medians.push(v), .None => () }
+        let last_checked: sql.Val = match st.last_checked { .Some(v) => sql.text(v), .None => sql.null() }
+        let _ = sql.exec(
+            "INSERT INTO gpu_summary(model_key, offers, providers, in_stock, lowest_usd_h, lowest_confirmed_usd_h, median_usd_h, last_checked_at, refreshed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz) ON CONFLICT(model_key) DO UPDATE SET offers=excluded.offers, providers=excluded.providers, in_stock=excluded.in_stock, lowest_usd_h=excluded.lowest_usd_h, lowest_confirmed_usd_h=excluded.lowest_confirmed_usd_h, median_usd_h=excluded.median_usd_h, last_checked_at=excluded.last_checked_at, refreshed_at=excluded.refreshed_at",
+            [sql.text(k.model_key), sql.int(st.offers), sql.int(st.providers), sql.int(st.in_stock), v_f64_opt(st.lowest_usd_h), v_f64_opt(st.lowest_confirmed_usd_h), v_f64_opt(med), last_checked, sql.text(now.clone())],
+        )?
+    }
+    let prov_ids = sql"SELECT id FROM providers ORDER BY id".query_as<IdRow>()?
+    for pr in prov_ids {
+        let st = load_provider_stats(pr.id)?
+        let _ = sql.exec(
+            "INSERT INTO provider_summary(provider_id, gpu_models, offers, in_stock, lowest_usd_h, refreshed_at) VALUES (?, ?, ?, ?, ?, ?::timestamptz) ON CONFLICT(provider_id) DO UPDATE SET gpu_models=excluded.gpu_models, offers=excluded.offers, in_stock=excluded.in_stock, lowest_usd_h=excluded.lowest_usd_h, refreshed_at=excluded.refreshed_at",
+            [sql.int(pr.id), sql.int(st.gpu_models), sql.int(st.offers), sql.int(st.in_stock), v_f64_opt(st.lowest_usd_h), sql.text(now.clone())],
+        )?
+    }
+    let counts = market_counts()?
+    let idx_vals = medians.clone()
+    let index_med = gpuvista.domain.median_f64(mut idx_vals)
+    let _ = sql.exec(
+        "INSERT INTO market_index(id, as_of, index_median_usd_h, gpus_tracked, offers_tracked, providers_reporting, refreshed_at) VALUES (1, ?::date, ?, ?, ?, ?, ?::timestamptz) ON CONFLICT(id) DO UPDATE SET as_of=excluded.as_of, index_median_usd_h=excluded.index_median_usd_h, gpus_tracked=excluded.gpus_tracked, offers_tracked=excluded.offers_tracked, providers_reporting=excluded.providers_reporting, refreshed_at=excluded.refreshed_at",
+        [sql.text(day), v_f64_opt(index_med), sql.int(counts.gpus_tracked), sql.int(counts.offers_tracked), sql.int(counts.providers_reporting), sql.text(now)],
+    )?
+    active_gpus
+}
+
+/// Renew whichever leader currently holds an unexpired lease (used by worker threads).
+pub fn renew_scheduler_lease_any(lease_secs: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let ttl: i64 = if lease_secs < 1 { 1 } else { lease_secs }
+    let n = sql.exec("UPDATE scheduler_lease SET expires_at = now() + (?::bigint * interval '1 second'), heartbeat_at = now() WHERE name = 'scheduler' AND leader_id IS NOT NULL AND expires_at > now()", [sql.int(ttl)])?
+    n > 0
+}
+
+/// Reserve the next per-host request slot in app_settings. Returns wait_ms before firing.
+pub fn reserve_host_slot(host: str, now_ns: i64, interval_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let key = "rate_host:${host}"
+    let interval_ns: i64 = if interval_ms < 0 { 0 } else { interval_ms * 1_000_000i64 }
+    let first_next: i64 = now_ns + interval_ns
+    let q = "INSERT INTO app_settings(setting_key, setting_value, updated_at) VALUES (?, ?::text, now()) ON CONFLICT(setting_key) DO UPDATE SET setting_value = (GREATEST((app_settings.setting_value)::bigint, ?::bigint) + ?::bigint)::text, updated_at = now() RETURNING setting_value"
+    let row = sql.query_one<SettingValueRow>(q, [sql.text(key), sql.text("${first_next}"), sql.int(now_ns), sql.int(interval_ns)])?
+    let next_ns = std.num.parse_i64(row.setting_value) catch { _ => now_ns }
+    let slot_start = next_ns - interval_ns
+    let wait_ns = slot_start - now_ns
+    if wait_ns <= 0 { 0i64 } else { wait_ns / 1_000_000i64 }
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct SettingValueRow {
+    pub setting_value: str,
+}
+
+
+/// Latest successful provider fetch timestamp (used for Last-Modified / caches).
+pub fn last_data_timestamp() -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_char(MAX(last_success_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ts FROM providers".scalar_opt<str>()?
+}
+
+/// Fetch-enabled defaults for a self-hosted install: keyless providers are on;
+/// keyed providers need their env vars; HTML providers need the browser sidecar token.
+pub fn reconcile_provider_enablement(keyed_available: bool, html_available: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    let rows = providers_paged(1000, 0)?
+    let n: i64 = 0
+    for p in rows {
+        let want = if p.api_kind.eq("keyed_json") {
+            keyed_available
+        } else if p.api_kind.eq("html_sidecar") {
+            html_available
+        } else {
+            true
+        }
+        if want != p.fetch_enabled {
+            let _ = set_provider_fetch_enabled(p.id, want)?
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn demo_add(p: ProviderRow, sku: str, key: str, label: str, price: f64, gpus: u64, billing: gpuvista.domain.Billing, available: bool, now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let o = gpuvista.domain.Offer.new(p.name.clone(), p.slug.clone(), sku, label)
+    o.gpu_model_key = .Some(key.clone())
+    o.gpu_count = gpus
+    o.per_gpu_usd_h = .Some(price)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(price * gpus.to_f64()))
+    o.billing = billing
+    o.available_bool = .Some(available)
+    o.availability_known = true
+    o.stock_label = .Some(if available { "in_stock" } else { "out_of_stock" })
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some(p.website_url.clone())
+    o.source = "demo"
+    o.raw_json = "{\"demo\":true}"
+    let oid = upsert_offer(p.id, o.clone(), now.clone())?
+    let _ = insert_history(oid, now.clone(), o.per_gpu_usd_h, o.total_usd_h, o.available_bool, billing.as_db())?
+    1
+}
+
+/// Seed a small synthetic demo catalogue so the UI works before the first live fetch.
+/// Idempotent via provider+sku upsert; safe to run only on an empty offers table.
+pub fn seed_demo_offers(now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let n: i64 = 0
+    if provider_by_slug("runpod")? is .Some(p) {
+        n += demo_add(p, "demo-rp-h100", "h100-80gb", "Demo · 1x H100 80GB PCIe (on-demand)", 2.49, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-rp-a100", "a100-80gb", "Demo · 1x A100 80GB (on-demand)", 1.19, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-rp-l40s", "l40s-48gb", "Demo · 1x L40S 48GB (on-demand)", 0.79, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-rp-4090", "rtx-4090-24gb", "Demo · 1x RTX 4090 (on-demand)", 0.69, 1, .OnDemand, false, now.clone())?
+    }
+    if provider_by_slug("lambda-labs")? is .Some(p) {
+        n += demo_add(p, "demo-lambda-h100", "h100-80gb", "Demo · 1x H100 SXM (on-demand)", 2.29, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-lambda-b200", "b200-180gb", "Demo · 1x B200 (on-demand)", 4.99, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-lambda-h200", "h200-141gb", "Demo · 1x H200 (on-demand)", 4.19, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-lambda-a100", "a100-40gb", "Demo · 1x A100 40GB (on-demand)", 0.69, 1, .OnDemand, true, now.clone())?
+    }
+    if provider_by_slug("coreweave")? is .Some(p) {
+        n += demo_add(p, "demo-cw-h100-8x", "h100-80gb", "Demo · 8x H100 80GB HGX (on-demand)", 2.20, 8, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-cw-b200-8x", "b200-180gb", "Demo · 8x B200 HGX (on-demand)", 5.05, 8, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-cw-h200-8x", "h200-141gb", "Demo · 8x H200 HGX (on-demand)", 3.50, 8, .OnDemand, true, now.clone())?
+    }
+    if provider_by_slug("vast_ai")? is .Some(p) {
+        n += demo_add(p, "demo-vast-h100", "h100-80gb", "Demo · 1x H100 SXM (spot)", 1.89, 1, .Spot, true, now.clone())?
+        n += demo_add(p, "demo-vast-a100", "a100-80gb", "Demo · 1x A100 80GB (spot)", 0.95, 1, .Spot, true, now.clone())?
+        n += demo_add(p, "demo-vast-4090", "rtx-4090-24gb", "Demo · 1x RTX 4090 (spot)", 0.44, 1, .Spot, true, now.clone())?
+    }
+    if provider_by_slug("together-ai")? is .Some(p) {
+        n += demo_add(p, "demo-together-h100", "h100-80gb", "Demo · 1x H100 reserved 3-30d", 3.69, 1, .Reserved, true, now.clone())?
+        n += demo_add(p, "demo-together-b200", "b200-180gb", "Demo · 1x B200 preemptible", 4.65, 1, .Spot, true, now.clone())?
+        n += demo_add(p, "demo-together-h200", "h200-141gb", "Demo · 1x H200 preemptible", 3.00, 1, .Spot, true, now.clone())?
+    }
+    if provider_by_slug("nebius")? is .Some(p) {
+        n += demo_add(p, "demo-nebius-h100", "h100-80gb", "Demo · 1x H100 (on-demand)", 2.10, 1, .OnDemand, true, now.clone())?
+        n += demo_add(p, "demo-nebius-b200", "b200-180gb", "Demo · 1x B200 (on-demand)", 4.50, 1, .OnDemand, true, now.clone())?
+    }
+    if provider_by_slug("civo")? is .Some(p) {
+        n += demo_add(p, "demo-civo-l40s", "l40s-48gb", "Demo · 1x L40S 48GB (on-demand)", 1.09, 1, .OnDemand, true, now.clone())?
+    }
+    if provider_by_slug("hetzner")? is .Some(p) {
+        n += demo_add(p, "demo-hetzner-rtxpro", "rtx-pro-6000-96gb", "Demo · GEX63 RTX PRO 6000 Blackwell (hourly)", 1.69, 1, .OnDemand, true, now.clone())?
+    }
+    if provider_by_slug("upcloud")? is .Some(p) {
+        n += demo_add(p, "demo-upcloud-l4", "l4-24gb", "Demo · 1x NVIDIA L4 (on-demand)", 0.72, 1, .OnDemand, true, now.clone())?
+    }
+    if n > 0 {
+        let _ = refresh_daily_snapshots(now.clone())?
+        let _ = refresh_summary_tables(now)?
+    }
+    n
+}

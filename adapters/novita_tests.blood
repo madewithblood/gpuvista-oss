@@ -1,0 +1,50 @@
+namespace gpuvista.adapters
+
+test "novita parses products, 1e-5 price unit and availability" {
+    let raw = std.json.Value.parse(r#"{"products":[{"id":"p-100","name":"NVIDIA H100","gpuCount":2,"price":"67000","vram":80,"vcpu":"16","ram":"128","region":"us-east","inventoryState":"in stock","spotPrice":"20000"},{"id":"p-200","name":"RTX 4090","gpuCount":1,"price":50000,"status":"sold out"},{"id":"p-300","name":"Mystery GPU","gpuCount":1,"price":0}]}"#)?
+    let ctx = FetchCtx.new("Novita", "novita", "test-key", "")
+    let offers = novita_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "p-100"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].config_label == "NVIDIA H100"
+    assert offers[0].gpu_count == 2
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    let .Some(vcpu0) = offers[0].vcpus else { return }
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert p0 == 0.67
+    assert t0 == 1.34
+    assert mem0 == 80.0
+    assert vram0 == 160.0
+    assert vcpu0 == 16
+    assert ram0 == 128.0
+    assert offers[0].region_label == .Some("us-east")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].stock_label == .Some("in stock")
+    assert offers[0].billing is .OnDemand
+
+    assert offers[1].sku == "p-200"
+    assert offers[1].gpu_model_key == .Some("rtx-4090-24gb")
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    assert p1 == 0.5
+    assert mem1 == 24.0
+    assert vram1 == 24.0
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].availability_known
+    assert offers[1].stock_label == .Some("sold out")
+
+    assert offers[2].sku == "p-300"
+    assert offers[2].gpu_model_key is .None
+    assert offers[2].per_gpu_usd_h is .None
+    assert offers[2].total_usd_h is .None
+    assert offers[2].memory_per_gpu_gb is .None
+    assert offers[2].availability_known == false
+    assert offers[2].available_bool is .None
+    assert offers[0].raw_json.len() > 10
+}

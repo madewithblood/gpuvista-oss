@@ -1,0 +1,327 @@
+/// GPUVista CLI and server entry.
+namespace gpuvista.app
+
+priv fn database_url() -> str needs { std.sys.Env } {
+    let primary = std.sys.Env.var_non_empty("GPUVISTA_DATABASE_URL") ?? ""
+    if primary.len() > 0u64 { return primary }
+    std.sys.Env.var_non_empty("DATABASE_URL") ?? ""
+}
+
+priv fn json_esc(s: str) -> str {
+    let a = std.text.replace(s, "\\", "\\\\")
+    let b = std.text.replace(a, "\"", "\\\"")
+    let c = std.text.replace(b, "\n", "\\n")
+    std.text.replace(c, "\r", "")
+}
+
+priv fn log_scheduler_outcomes(outs: Vec<gpuvista.pipeline.FetchOutcome>, due: u64) -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ts = gpuvista.pipeline.now_rfc3339()
+    let ok: u64 = 0
+    let empty: u64 = 0
+    let errors: u64 = 0
+    for o in outs {
+        if o.status.eq("ok") { ok += 1 }
+        else if o.status.eq("empty") { empty += 1 }
+        else { errors += 1 }
+    }
+    std.sys.Stdio.write_out("{\"ts\":\"${esc(ts)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"tick\",\"due\":${due},\"ok\":${ok},\"empty\":${empty},\"errors\":${errors}}\n")?
+    for o in outs {
+        if o.status.eq("error") {
+            std.sys.Stdio.write_out("{\"ts\":\"${esc(ts)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"provider_error\",\"slug\":\"${esc(o.slug)}\",\"status\":\"${esc(o.status)}\",\"error\":\"${esc(json_esc(o.error))}\"}\n")?
+        }
+    }
+}
+
+priv fn esc(s: str) -> str {
+    gpuvista.api.esc(s)
+}
+
+priv fn scheduler_is_healthy() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let raw = gpuvista.store.setting_text("scheduler_last_tick_at", "")?
+    if raw.len() == 0u64 { return false }
+    let ts_opt: Option<std.time.Timestamp> = try {
+        Option<std.time.Timestamp>.Some(std.time.parse_rfc3339(raw)?)
+    } catch {
+        _ => Option<std.time.Timestamp>.None,
+    }
+    let .Some(ts) = ts_opt else { return false }
+    let hb_raw = gpuvista.store.setting_text("scheduler_heartbeat_mins", "10")?
+    let hb_parsed = std.num.parse_i64(hb_raw) catch { _ => 10i64 }
+    let hb: i64 = if hb_parsed <= 0 { 10 } else { hb_parsed }
+    let age = std.sys.Clock.wall().ns - ts.ns
+    age >= 0 && age <= hb * 60i64 * 1_000_000_000i64
+}
+
+priv fn print_counts() -> () needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let p = gpuvista.store.count_providers()?
+    let g = gpuvista.store.count_gpu_models()?
+    let o = gpuvista.store.count_offers()?
+    std.sys.Stdio.write_out("providers=${p} gpu_models=${g} offers=${o}\n")?
+}
+
+priv fn env_truthy(name: str) -> bool needs { std.sys.Env } {
+    let v = std.sys.Env.var_non_empty(name) ?? ""
+    if v.len() == 0u64 { return false }
+    let lower = std.text.lower(v)
+    lower.eq("1") || lower.eq("true") || lower.eq("yes") || lower.eq("on")
+}
+
+priv fn provider_env_available(p: gpuvista.store.ProviderRow) -> bool needs { std.sys.Env } {
+    if p.api_kind.eq("keyed_json") {
+        let key = if p.api_env.len() > 0u64 { std.sys.Env.var_non_empty(p.api_env) ?? "" } else { "" }
+        let extra = if p.extra_env.len() > 0u64 { std.sys.Env.var_non_empty(p.extra_env) ?? "" } else { "" }
+        if key.len() == 0u64 { return false }
+        if p.extra_env.len() > 0u64 && extra.len() == 0u64 { return false }
+        return true
+    }
+    if p.api_kind.eq("html_sidecar") {
+        let tok = std.sys.Env.var_non_empty("BLOOD_BROWSER_TOKEN") ?? ""
+        return tok.len() > 0u64
+    }
+    true
+}
+
+priv fn reconcile_provider_enablement() -> i64 needs { std.sys.Env, sql.Db } fails { sql.Error } {
+    let rows = gpuvista.store.providers_paged(1000, 0)?
+    let n: i64 = 0
+    for p in rows {
+        let want = provider_env_available(p.clone())
+        if want != p.fetch_enabled {
+            let _ = gpuvista.store.set_provider_fetch_enabled(p.id, want)?
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn run_with_db(args: Vec<str>, pool: sql.pg.Pool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Host, http.Client, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    if args.len() < 1 { return 1 }
+    let cmd = args[0]
+    if cmd.eq("migrate") {
+        let mres: Result<u64, sql.Error> = try gpuvista.store.migrate()
+        match mres {
+            .Ok(n) => {
+                std.sys.Stdio.write_out("migrations applied: ${n}\n") ?? return 1
+                return 0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("migrate failed: ${std.text.show(e)}")
+                match sql.pg.Pool.last_server_error(pool) {
+                    .Some(srv) => std.sys.Stdio.eprintln("pg: ${srv.code} ${srv.message} pos=${srv.position}"),
+                    .None => (),
+                }
+                return 1
+            }
+        }
+    }
+    if cmd.eq("seed") || cmd.eq("setup") {
+        let mres: Result<u64, sql.Error> = try gpuvista.store.migrate()
+        match mres {
+            .Ok(_) => (),
+            .Err(e) => {
+                std.sys.Stdio.eprintln("migrate failed: ${std.text.show(e)}")
+                match sql.pg.Pool.last_server_error(pool) {
+                    .Some(srv) => std.sys.Stdio.eprintln("pg: ${srv.code} ${srv.message} pos=${srv.position}"),
+                    .None => (),
+                }
+                return 1
+            }
+        }
+        let sres: Result<i64, sql.Error> = try gpuvista.store.seed_all()
+        match sres {
+            .Ok(n) => {
+                let toggled = reconcile_provider_enablement() catch { _ => 0i64 }
+                std.sys.Stdio.write_out("seeded rows: ${n}; provider enablement toggled: ${toggled}\n") ?? return 1
+                if env_truthy("GPUVISTA_DEMO") {
+                    let existing = gpuvista.store.count_offers() catch { _ => 1i64 }
+                    if existing == 0i64 {
+                        let now = gpuvista.pipeline.now_rfc3339()
+                        let demo_n = gpuvista.store.seed_demo_offers(now) catch { _ => 0i64 }
+                        std.sys.Stdio.write_out("demo offers seeded: ${demo_n}\n") ?? return 1
+                    }
+                }
+                print_counts() ?? return 1
+                return 0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("seed failed: ${std.text.show(e)}")
+                return 1
+            }
+        }
+    }
+    if cmd.eq("demo-seed") {
+        let now = gpuvista.pipeline.now_rfc3339()
+        let dres: Result<i64, sql.Error> = try gpuvista.store.seed_demo_offers(now)
+        match dres {
+            .Ok(n) => {
+                std.sys.Stdio.write_out("demo offers seeded: ${n}\n") ?? return 1
+                print_counts() ?? return 1
+                return 0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("demo seed failed: ${std.text.show(e)}")
+                return 1
+            }
+        }
+    }
+    if cmd.eq("doctor") {
+        print_counts() ?? return 1
+        return 0
+    }
+    if cmd.eq("scheduler-health") || cmd.eq("healthcheck-scheduler") {
+        let healthy = scheduler_is_healthy() ?? false
+        if healthy {
+            std.sys.Stdio.write_out("{\"ok\":true,\"service\":\"gpuvista-scheduler\"}\n") ?? return 1
+            return 0
+        }
+        std.sys.Stdio.eprintln("{\"ok\":false,\"service\":\"gpuvista-scheduler\",\"error\":\"heartbeat stale or missing\"}")
+        return 1
+    }
+    if cmd.eq("fetch-one") {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: gpuvista fetch-one <slug>")
+            return 2
+        }
+        let now = gpuvista.pipeline.now_rfc3339()
+        let out = gpuvista.pipeline.fetch_slug(args[1], now) ?? return 1
+        match out {
+            .Some(o) => {
+                std.sys.Stdio.write_out("${o.slug}: status=${o.status} rows=${o.rows} upserted=${o.upserted} ${o.error}\n") ?? return 1
+                0
+            }
+            .None => {
+                std.sys.Stdio.eprintln("unknown provider slug: ${args[1]}")
+                2
+            }
+        }
+    } else if cmd.eq("fetch-all") {
+        let outs = gpuvista.pipeline.fetch_all() ?? return 1
+        let ok: u64 = 0
+        for o in outs {
+            std.sys.Stdio.write_out("${o.slug}: status=${o.status} rows=${o.rows} upserted=${o.upserted} ${o.error}\n") ?? return 1
+            if o.status.eq("ok") { ok += 1 }
+        }
+        std.sys.Stdio.write_out("done: ${ok}/${outs.len()} providers returned offers\n") ?? return 1
+        0
+    } else if cmd.eq("scheduler") {
+        let leader_id = gpuvista.pipeline.scheduler_id()
+        let once = args.len() >= 2 && args[1].eq("--once")
+        if once {
+            let t0 = std.sys.Clock.wall().ns
+            let res: Result<Vec<gpuvista.pipeline.FetchOutcome>, sql.Error> = try gpuvista.pipeline.run_due(leader_id)
+            match res {
+                .Ok(outs) => {
+                    let due = outs.len()
+                    log_scheduler_outcomes(outs, due) ?? return 1
+                    let ms = (std.sys.Clock.wall().ns - t0) / 1_000_000
+                    let ts = gpuvista.pipeline.now_rfc3339()
+                    std.sys.Stdio.write_out("{\"ts\":\"${esc(ts)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"pass_complete\",\"duration_ms\":${ms}}\n") ?? return 1
+                    0
+                }
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("scheduler pass failed: ${std.text.show(e)}")
+                    match sql.pg.Pool.last_server_error(pool) {
+                        .Some(srv) => std.sys.Stdio.eprintln("pg: ${srv.code} ${srv.message}"),
+                        .None => (),
+                    }
+                    1
+                }
+            }
+        } else {
+            let tick = gpuvista.pipeline.scheduler_tick_secs()
+            let ts0 = gpuvista.pipeline.now_rfc3339()
+            std.sys.Stdio.write_out("{\"ts\":\"${esc(ts0)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"started\",\"tick_secs\":${tick}}\n") ?? return 1
+            loop {
+                let t0 = std.sys.Clock.wall().ns
+                let res: Result<Vec<gpuvista.pipeline.FetchOutcome>, sql.Error> = try gpuvista.pipeline.run_due(leader_id.clone())
+                match res {
+                    .Ok(outs) => {
+                        let due = outs.len()
+                        log_scheduler_outcomes(outs, due) ?? return 1
+                        let ms = (std.sys.Clock.wall().ns - t0) / 1_000_000
+                        if due > 0u64 {
+                            let ts = gpuvista.pipeline.now_rfc3339()
+                            std.sys.Stdio.write_out("{\"ts\":\"${esc(ts)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"pass_complete\",\"due\":${due},\"duration_ms\":${ms}}\n") ?? return 1
+                        }
+                    }
+                    .Err(e) => {
+                        let ts = gpuvista.pipeline.now_rfc3339()
+                        std.sys.Stdio.eprintln("{\"ts\":\"${esc(ts)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"scheduler_error\",\"error\":\"${esc(json_esc(std.text.show(e)))}\"}")
+                        match sql.pg.Pool.last_server_error(pool) {
+                            .Some(srv) => std.sys.Stdio.eprintln("pg: ${srv.code} ${srv.message}"),
+                            .None => (),
+                        }
+                        gpuvista.pipeline.emit_alert("scheduler_error", true, "GPUVista scheduler pass failed: ${std.text.show(e)}", std.sys.Clock.wall().ns)
+                    }
+                }
+                std.sys.Clock.sleep(std.time.seconds(tick))
+            }
+        }
+    } else if cmd.eq("alerts-check") {
+        let now_ns = std.sys.Clock.wall().ns
+        let last_raw = gpuvista.store.setting_text("scheduler_last_tick_at", "") ?? return 1
+        let stale = true
+        if last_raw.len() > 0u64 {
+            let ts_opt: Option<std.time.Timestamp> = try { .Some(std.time.parse_rfc3339(last_raw.clone())?) } catch { _ => .None }
+            match ts_opt {
+                .Some(ts) => {
+                    let hb_raw = gpuvista.store.setting_text("scheduler_heartbeat_mins", "10") ?? return 1
+                    let hb = std.num.parse_i64(hb_raw) catch { _ => 10i64 }
+                    let hbm: i64 = if hb <= 0 { 10 } else { hb }
+                    let age = now_ns - ts.ns
+                    if age >= 0 && age <= hbm * 60i64 * 1_000_000_000i64 { stale = false }
+                }
+                .None => (),
+            }
+        }
+        if stale {
+            gpuvista.pipeline.emit_alert("scheduler_stale", true, "GPUVista scheduler heartbeat is stale or missing", now_ns)
+        } else {
+            gpuvista.pipeline.emit_alert("scheduler_stale", false, "GPUVista scheduler heartbeat recovered", now_ns)
+        }
+        let st: str = if stale { "true" } else { "false" }
+        std.sys.Stdio.write_out("{\"ok\":true,\"scheduler_stale\":${st}}\n") ?? return 1
+        return 0
+    } else if cmd.eq("alert-test") {
+        let msg = if args.len() >= 2 { args[1].clone() } else { "GPUVista alert test" }
+        let sent = gpuvista.pipeline.send_alert_now(msg)
+        let ok_s: str = if sent { "true" } else { "false" }
+        std.sys.Stdio.write_out("{\"ok\":true,\"telegram_sent\":${ok_s}}\n") ?? return 1
+        return 0
+    } else if cmd.eq("serve") {
+        let port: u16 = if args.len() >= 2 { std.num.parse_u16(args[1]) ?? 8080 } else { 8080 }
+        provide { gpuvista.api.GpuApi.Live } {
+            provide { gpuvista.api.GpuApi.Http.App, gpuvista.api.HardenedApp } {
+                std.sys.Stdio.eprintln("{\"ts\":\"${esc(gpuvista.pipeline.now_rfc3339())}\",\"service\":\"gpuvista-web\",\"event\":\"listening\",\"port\":${port},\"version\":\"0.2.0\"}")
+                http.serve_with(port, http.ServeOptions { addr: http.ANY_ADDR }, { _ => .Continue }) ?? return 1
+                0
+            }
+        }
+    } else {
+        std.sys.Stdio.eprintln("usage: gpuvista <migrate|setup|seed|demo-seed|doctor|fetch-one SLUG|fetch-all|scheduler [--once]|scheduler-health|alerts-check|alert-test [MSG]|serve [port]>")
+        2
+    }
+}
+
+pub fn main() -> u8 {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let args = std.os.args()
+        let url = database_url()
+        if url.len() == 0u64 {
+            std.sys.Stdio.eprintln("GPUVISTA_DATABASE_URL (or DATABASE_URL) is required")
+            return 2
+        }
+        let pool = sql.pg.Pool.open_url(url) catch {
+            _ => {
+                std.sys.Stdio.eprintln("database connection configuration error")
+                return 1
+            }
+        }
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool) } {
+            provide { std.sys.Env.Snapshot } {
+                run_with_db(args, pool)
+            }
+        }
+    }
+}

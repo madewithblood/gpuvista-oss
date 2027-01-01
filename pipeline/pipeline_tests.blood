@@ -1,0 +1,28 @@
+namespace gpuvista.pipeline
+
+test "is_due honours intervals and missing timestamps" {
+    let now: i64 = 2_000_000_000_000_000_000
+    assert is_due(.None, now, 15)
+    let ten_ago = std.time.format_rfc3339(std.time.Timestamp { ns: now - 10i64 * 60i64 * 1_000_000_000i64 })
+    assert !is_due(.Some(ten_ago.clone()), now, 15)
+    assert is_due(.Some(ten_ago), now, 5)
+    let sixteen_ago = std.time.format_rfc3339(std.time.Timestamp { ns: now - 16i64 * 60i64 * 1_000_000_000i64 })
+    assert is_due(.Some(sixteen_ago), now, 15)
+    assert is_due(.Some("not-a-date"), now, 15)
+}
+
+test "backoff, retry policy and Retry-After" {
+    assert backoff_delay_ms(1, 1000, 30000, .None, 60, 0) == 1000
+    assert backoff_delay_ms(2, 1000, 30000, .None, 60, 0) == 2000
+    assert backoff_delay_ms(3, 1000, 30000, .None, 60, 0) == 4000
+    assert backoff_delay_ms(10, 1000, 5000, .None, 60, 0) == 5000
+    assert backoff_delay_ms(1, 1000, 30000, .Some(12u64), 60, 0) == 12000
+    assert backoff_delay_ms(1, 1000, 30000, .Some(999u64), 60, 0) == 60000
+    assert backoff_delay_ms(1, 1000, 30000, .None, 60, 250) == 1250
+    assert error_retryable(gpuvista.adapters.AdapterError.Status { status: 429u64, retry_after: .Some(2u64) })
+    assert error_retryable(gpuvista.adapters.AdapterError.Status { status: 503u64, retry_after: .None })
+    assert !error_retryable(gpuvista.adapters.AdapterError.Status { status: 404u64, retry_after: .None })
+    assert error_retryable(gpuvista.adapters.AdapterError.Http { message: "timeout" })
+    assert !error_retryable(gpuvista.adapters.AdapterError.MissingKey { env: "X" })
+    assert adapter_error_retry_after(gpuvista.adapters.AdapterError.Status { status: 429u64, retry_after: .Some(7u64) }) == .Some(7u64)
+}

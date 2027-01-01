@@ -1,0 +1,173 @@
+/// Oracle Cloud public price-list GPU offers (APEX CETools, keyless).
+namespace gpuvista.adapters
+
+pub const oracle_cloud_URL: str = "https://apexapps.oracle.com/pls/apex/cetools/api/v1/products/"
+
+priv fn oracle_cloud_slug(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw)
+    let out = std.bytes.Bytes.new()
+    let pending_dash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alnum = (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+        if alnum {
+            if pending_dash && out.len() > 0 {
+                out.push_byte(45)
+            }
+            out.push_byte(b)
+            pending_dash = false
+        } else if out.len() > 0 {
+            pending_dash = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn oracle_cloud_parse_currency(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    let s = s.replace("$", "")
+    let s = s.replace(",", "")
+    let s = s.replace("USD", "")
+    let s = s.trim()
+    if s.len() == 0 {
+        return Option<f64>.None
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => Option<f64>.None,
+    }
+    match parsed {
+        .Some(v) => if std.f64.is_finite(v) { .Some(v) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn oracle_cloud_num_val(v: std.json.Value) -> Option<f64> {
+    if v.is_number() {
+        if v.as_f64() is .Some(x) {
+            if std.f64.is_finite(x) {
+                return .Some(x)
+            }
+        }
+        return Option<f64>.None
+    }
+    if v.is_str() {
+        let s = v.as_str() ?? ""
+        return oracle_cloud_parse_currency(s)
+    }
+    Option<f64>.None
+}
+
+priv fn oracle_cloud_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(x) => oracle_cloud_num_val(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn oracle_cloud_vram_for(key: Option<str>) -> Option<f64> {
+    match key.clone() {
+        .Some(k) => {
+            for spec in gpuvista.domain.all_gpu_specs() {
+                if spec.key.eq(k) {
+                    return .Some(spec.memory_per_gpu_gb.to_f64())
+                }
+            }
+            Option<f64>.None
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn oracle_cloud_usd_payg(item: std.json.Value) -> Option<f64> {
+    match item.get_view("currencyCodeLocalizations") {
+        .Some(locs) => {
+            for i in 0..locs.len() {
+                if locs.at_view(i) is .Some(loc) {
+                    let code = std.text.upper(json_text(loc, "currencyCode") ?? "")
+                    if !code.eq("USD") {
+                        continue
+                    }
+                    match loc.get_view("prices") {
+                        .Some(rates) => {
+                            for j in 0..rates.len() {
+                                if rates.at_view(j) is .Some(rate) {
+                                    let model = std.text.upper(json_text(rate, "model") ?? "")
+                                    if model.eq("PAY_AS_YOU_GO") {
+                                        return oracle_cloud_num(rate, "value")
+                                    }
+                                }
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+            }
+            Option<f64>.None
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn oracle_cloud_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("items") {
+        .Some(rows) => {
+            for i in 0..rows.len() {
+                if rows.at_view(i) is .Some(item) {
+                    let name_raw = json_text(item, "displayName") ?? ""
+                    let name = name_raw.trim().clone()
+                    let metric_raw = json_text(item, "metricName") ?? ""
+                    let metric = metric_raw.trim().clone()
+                    let key = gpuvista.domain.gpu_key_for(name)
+                    if key is .None {
+                        if !std.text.contains(std.text.lower(metric), "gpu") {
+                            continue
+                        }
+                    }
+                    let part_opt = json_text(item, "partNumber")
+                    let part = match part_opt {
+                        .Some(v) => v,
+                        .None => "",
+                    }
+                    let sku = if part.len() > 0 {
+                        "${ctx.slug}-${part}"
+                    } else {
+                        let part_slug = oracle_cloud_slug(name)
+                        if part_slug.len() > 0 {
+                            "${ctx.slug}-${part_slug}"
+                        } else {
+                            "${ctx.slug}-row-${i}"
+                        }
+                    }
+                    let per = clean_price(oracle_cloud_usd_payg(item))
+                    let vram = oracle_cloud_vram_for(key.clone())
+                    let config_label = if name.len() > 0 {
+                        name.clone()
+                    } else if part.len() > 0 {
+                        part.clone()
+                    } else {
+                        "GPU SKU ${i}"
+                    }
+                    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+                    o.gpu_model_key = key
+                    o.gpu_count = 1
+                    o.per_gpu_usd_h = per
+                    o.memory_per_gpu_gb = vram
+                    o.total_vram_gb = vram
+                    o.source = "api:${ctx.slug}"
+                    set_raw(mut o, item)
+                    offers.push(move o)
+                }
+            }
+        }
+        .None => ()
+    }
+    offers
+}
+
+pub fn oracle_cloud_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(oracle_cloud_URL, [])?
+    oracle_cloud_parse(raw, ctx)
+}

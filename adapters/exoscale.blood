@@ -1,0 +1,197 @@
+/// Exoscale GPU instance types joined with the keyless OpenCompute pricing feed.
+namespace gpuvista.adapters
+
+pub const EXOSCALE_ZONE: str = "ch-gva-2"
+pub const EXOSCALE_PRICING_URL: str = "https://portal.exoscale.com/api/pricing/opencompute"
+
+priv fn exoscale_val_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => .None,
+    }
+}
+
+priv fn exoscale_val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f: f64 = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 { return Option<f64>.None }
+            let f: f64 = std.num.parse_f64(t) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn exoscale_key_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => exoscale_val_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn exoscale_round3(v: f64) -> f64 {
+    let scaled = v * 1000.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t = r.to_i64()
+    let t2: i64 = t
+    let out: f64 = t2.to_f64()
+    out / 1000.0
+}
+
+priv fn exoscale_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let c: u64 = if count < 1 { 1 } else { count }
+    for spec in gpuvista.domain.all_gpu_specs() {
+        if spec.key == k {
+            let per = spec.memory_per_gpu_gb.to_f64()
+            return .Some(per * c.to_f64())
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn exoscale_vcpus(item: std.json.Value) -> Option<u64> {
+    match json_u64(item, "cpus") {
+        .Some(v) => .Some(v),
+        .None => match exoscale_key_f64(item, "cpus") {
+            .Some(f) => if f >= 0.0 { .Some(f.to_u64()) } else { Option<u64>.None },
+            .None => Option<u64>.None
+        }
+    }
+}
+
+priv fn exoscale_parse_item(item: std.json.Value, ctx: FetchCtx) -> Option<gpuvista.domain.Offer> {
+    let family: str = match json_text(item, "family") { .Some(s) => s, .None => "" }
+    if !std.text.starts_with(std.text.lower(family), "gpu") {
+        return Option<gpuvista.domain.Offer>.None
+    }
+    let iid = match json_text(item, "id") {
+        .Some(s) => s,
+        .None => return Option<gpuvista.domain.Offer>.None
+    }
+    if iid.len() == 0 {
+        return Option<gpuvista.domain.Offer>.None
+    }
+    let sku = "${ctx.slug}:${iid}"
+
+    let gpus: u64 = match exoscale_key_f64(item, "gpus") {
+        .Some(f) => if f >= 1.0 { f.to_u64() } else { 1 },
+        .None => 1
+    }
+    let key: Option<str> = if family.len() > 3 {
+        let family_tail = family[3..family.len()]
+        gpuvista.domain.gpu_key_for(family_tail)
+    } else {
+        Option<str>.None
+    }
+
+    let size_txt = json_text(item, "size")
+    let size_label: str = match size_txt {
+        .Some(s) => s,
+        .None => ""
+    }
+
+    // The pricing feed keys are running_<family>_<size>; its usd map is an
+    // unconverted copy of CHF and is ignored. No verified USD-per-CHF rate is
+    // carried by FetchCtx, so offers stay in CHF with USD price fields None.
+    let memory = exoscale_key_f64(item, "memory")
+    let ram_gb: Option<f64> = match memory {
+        .Some(v) => .Some(exoscale_round3(v / 1073741824.0)),
+        .None => Option<f64>.None
+    }
+    let total_vram = exoscale_vram_for(key.clone(), gpus)
+
+    let dc: Option<str> = Option<str>.None
+    let region_val: Option<str> = Option<str>.None
+    match item.get_view("zones") {
+        .Some(zones) => {
+            if zones.is_array() {
+                let zparts: Vec<str> = []
+                for j in 0..zones.len() {
+                    if zones.at_view(j) is .Some(zv) {
+                        match exoscale_val_text(zv) {
+                            .Some(zs) => {
+                                if zparts.len() == 0 { dc = .Some(zs.clone()) }
+                                zparts.push(zs)
+                            }
+                            .None => ()
+                        }
+                    }
+                }
+                if zparts.len() > 0 {
+                    region_val = .Some(std.text.join(zparts, ", "))
+                }
+            }
+        }
+        .None => ()
+    }
+
+    let config_label = std.text.trim("${family} ${size_label} (${gpus}x GPU)")
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+    o.gpu_model_key = key
+    o.gpu_count = gpus
+    o.per_gpu_usd_h = Option<f64>.None
+    o.total_usd_h = Option<f64>.None
+    o.currency = "CHF"
+    o.fx_rate = 1.0
+    o.billing = .OnDemand
+    o.vcpus = exoscale_vcpus(item)
+    o.ram_gb = ram_gb
+    o.total_vram_gb = total_vram
+    o.datacenter_code = dc
+    o.region_label = region_val
+    o.available_bool = Option<bool>.None
+    o.availability_known = false
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    .Some(o)
+}
+
+priv fn exoscale_parse_parts(catalog: std.json.Value, pricing: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !catalog.is_object() || !pricing.is_object() {
+        return offers
+    }
+    let types = match catalog.get_view("instance-types") {
+        .Some(v) => v,
+        .None => return offers
+    }
+    for i in 0..types.len() {
+        if types.at_view(i) is .Some(item) {
+            if item.is_object() {
+                match exoscale_parse_item(item, ctx) {
+                    .Some(o) => offers.push(move o),
+                    .None => ()
+                }
+            }
+        }
+    }
+    offers
+}
+
+priv fn exoscale_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("catalog") {
+        .Some(catalog) => match raw.get_view("pricing") {
+            .Some(pricing) => return exoscale_parse_parts(catalog, pricing, ctx),
+            .None => ()
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn exoscale_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let catalog_url = "https://api-${EXOSCALE_ZONE}.exoscale.com/v2/instance-type"
+    let catalog = get_json(catalog_url, [])?
+    let pricing = get_json(EXOSCALE_PRICING_URL, [])?
+    exoscale_parse_parts(catalog, pricing, ctx)
+}

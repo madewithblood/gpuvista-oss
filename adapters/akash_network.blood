@@ -1,0 +1,267 @@
+/// Akash Network public GPU price aggregates (Console API).
+namespace gpuvista.adapters
+
+pub const AKASH_GPU_PRICES_URL: str = "https://console-api.akash.network/v1/gpu-prices"
+
+priv fn akash_network_val_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => .None,
+    }
+}
+
+priv fn akash_network_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn akash_network_val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f: f64 = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 { return Option<f64>.None }
+            let f: f64 = std.num.parse_f64(t) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn akash_network_key_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => akash_network_val_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn akash_network_first_text(v: std.json.Value, keys: [str]) -> Option<str> {
+    for k in keys {
+        match json_text(v, k) {
+            .Some(s) => if s.len() > 0 { return .Some(s) },
+            .None => ()
+        }
+    }
+    Option<str>.None
+}
+
+priv fn akash_network_slugify(s: str) -> str {
+    let parts: Vec<str> = []
+    let cur: str = ""
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        let lower: u8 = if b >= 65 && b <= 90 { b + 32 } else { b }
+        let keep = (lower >= 97 && lower <= 122) || akash_network_is_digit(lower)
+        if keep {
+            if lower == b { cur.push(s[i..i + 1]) } else { cur.push(std.text.lower(s[i..i + 1])) }
+        } else if cur.len() > 0 {
+            parts.push(cur.clone())
+            cur = ""
+        }
+    }
+    if cur.len() > 0 { parts.push(cur) }
+    std.text.join(parts, "-")
+}
+
+priv fn akash_network_word_byte(b: u8) -> bool {
+    akash_network_is_digit(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Normalise the provider's "Gi" unit spelling to "GB" for the canonical GPU map.
+priv fn akash_network_ram_norm(ram: str) -> str {
+    let out: str = ""
+    let n = ram.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b: u8 = ram.byte(i)
+        let is_g = b == 103 || b == 71
+        let is_gi = if is_g && i + 1 < n {
+            let b2: u8 = ram.byte(i + 1)
+            b2 == 105 || b2 == 73
+        } else { false }
+        let before_ok = if i == 0 { true } else { !akash_network_word_byte(ram.byte(i - 1)) }
+        let after_ok = if i + 2 >= n { true } else { !akash_network_word_byte(ram.byte(i + 2)) }
+        if is_gi && before_ok && after_ok {
+            out.push("GB")
+            continue(i + 2)
+        }
+        out.push(ram[i..i + 1])
+        continue(i + 1)
+    }
+    out
+}
+
+/// Published GPU memory like "40Gi" -> 40.0.
+priv fn akash_network_gib(raw: str) -> Option<f64> {
+    let n = raw.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b: u8 = raw.byte(i)
+        if akash_network_is_digit(b) {
+            let start: u64 = i
+            let j: u64 = i + 1
+            loop {
+                if j >= n { break }
+                if akash_network_is_digit(raw.byte(j)) { j = j + 1 } else { break }
+            }
+            if j + 1 < n && raw.byte(j) == 46 && akash_network_is_digit(raw.byte(j + 1)) {
+                j = j + 1
+                loop {
+                    if j >= n { break }
+                    if akash_network_is_digit(raw.byte(j)) { j = j + 1 } else { break }
+                }
+            }
+            let k: u64 = j
+            loop {
+                if k >= n { break }
+                let wb: u8 = raw.byte(k)
+                if wb == 32 || wb == 9 || wb == 10 || wb == 13 {
+                    k = k + 1
+                } else { break }
+            }
+            if k < n {
+                let sb: u8 = raw.byte(k)
+                if sb == 103 || sb == 71 || sb == 105 || sb == 73 {
+                    let num: f64 = std.num.parse_f64(raw[start..j]) catch { _ => return Option<f64>.None }
+                    return finite(num)
+                }
+            }
+        }
+        continue(i + 1)
+    }
+    Option<f64>.None
+}
+
+priv fn akash_network_parse_item(item: std.json.Value, ctx: FetchCtx) -> Option<gpuvista.domain.Offer> {
+    let model = match akash_network_first_text(item, ["model", "gpu", "vendor"]) {
+        .Some(m) => m,
+        .None => return Option<gpuvista.domain.Offer>.None
+    }
+    let ram_txt: str = match json_text(item, "ram") { .Some(s) => s, .None => "" }
+    let iface_txt: str = match json_text(item, "interface") { .Some(s) => s, .None => "" }
+    let vendor_txt: str = match json_text(item, "vendor") { .Some(s) => s, .None => "" }
+
+    let ident_parts: Vec<str> = []
+    ident_parts.push(model.clone())
+    if ram_txt.len() > 0 { ident_parts.push(ram_txt.clone()) }
+    if iface_txt.len() > 0 { ident_parts.push(iface_txt.clone()) }
+    let ident = std.text.join(ident_parts, "-")
+    let ident_slug = akash_network_slugify(ident)
+    let sku = "${ctx.slug}:${ident_slug}"
+
+    let ram_norm = akash_network_ram_norm(ram_txt)
+    let hay = if ram_norm.len() > 0 { "${model} ${ram_norm}" } else { model.clone() }
+    let key: Option<str> = match gpuvista.domain.gpu_key_for(hay) {
+        .Some(k) => .Some(k),
+        .None => gpuvista.domain.gpu_key_for(model)
+    }
+
+    let per_gpu: Option<f64> = Option<f64>.None
+    let currency_in: str = "USD"
+    match item.get_view("price") {
+        .Some(price) => {
+            if price.is_object() {
+                match price.get_view("currency") {
+                    .Some(cv) => {
+                        currency_in = match akash_network_val_text(cv) { .Some(s) => s, .None => "" }
+                    }
+                    .None => ()
+                }
+                for field in ["med", "avg", "weightedAverage", "min", "max"] {
+                    if per_gpu.is_none() {
+                        let cand: Option<f64> = match price.get_view(field) {
+                            .Some(pv) => clean_price(akash_network_val_f64(pv)),
+                            .None => Option<f64>.None
+                        }
+                        if cand.is_some() { per_gpu = cand }
+                    }
+                }
+            }
+        }
+        .None => ()
+    }
+    if !currency_in.eq("USD") && per_gpu.is_some() {
+        per_gpu = Option<f64>.None
+    }
+    let out_currency: str = if per_gpu.is_some() {
+        "USD"
+    } else if currency_in.len() > 0 {
+        currency_in
+    } else {
+        "USD"
+    }
+
+    let published_vram = akash_network_gib(ram_txt)
+    let capacity: Option<u64> = match item.get_view("availability") {
+        .Some(av) => match av.get_view("available") {
+            .Some(x) => match x.as_f64() {
+                .Some(f) => .Some(f.to_u64()),
+                .None => Option<u64>.None
+            },
+            .None => Option<u64>.None
+        },
+        .None => Option<u64>.None
+    }
+    let available: Option<bool> = match capacity {
+        .Some(c) => .Some(c > 0),
+        .None => Option<bool>.None
+    }
+    let known: bool = capacity.is_some()
+    let stock: Option<str> = match capacity {
+        .Some(c) => .Some(if c > 0 { "available" } else { "out of stock" }),
+        .None => Option<str>.None
+    }
+
+    let label_parts: Vec<str> = []
+    if vendor_txt.len() > 0 { label_parts.push(vendor_txt.clone()) }
+    label_parts.push(model.clone())
+    if ram_txt.len() > 0 { label_parts.push(ram_txt.clone()) }
+    if iface_txt.len() > 0 { label_parts.push(iface_txt.clone()) }
+    let joined = std.text.join(label_parts, " ")
+    let config_label = if joined.len() > 0 { joined } else { model.clone() }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+    o.gpu_model_key = key
+    o.gpu_count = 1
+    o.per_gpu_usd_h = per_gpu
+    o.currency = out_currency
+    o.fx_rate = 1.0
+    o.billing = .OnDemand
+    o.memory_per_gpu_gb = published_vram
+    o.total_vram_gb = published_vram
+    o.available_bool = available
+    o.availability_known = known
+    o.capacity_available = capacity
+    o.stock_label = stock
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    .Some(o)
+}
+
+priv fn akash_network_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let models = match raw.get_view("models") {
+        .Some(v) => v,
+        .None => return offers
+    }
+    for i in 0..models.len() {
+        if models.at_view(i) is .Some(item) {
+            if item.is_object() {
+                match akash_network_parse_item(item, ctx) {
+                    .Some(o) => offers.push(move o),
+                    .None => ()
+                }
+            }
+        }
+    }
+    offers
+}
+
+pub fn akash_network_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(AKASH_GPU_PRICES_URL, [])?
+    akash_network_parse(raw, ctx)
+}

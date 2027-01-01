@@ -1,0 +1,49 @@
+namespace gpuvista.adapters
+
+test "theai_cloud parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"provider":"TheAI Cloud","currency":"USD","unit":"per_gpu_hour","offerings":[{"sku":"h100-sxm","gpu":"NVIDIA H100","gpus_per_node":2,"vramGb":80,"region":"Dubai","countryCode":"AE","availability":{"status":"in_stock"},"prices":{"on_demand":{"status":"planned","price":null},"reserved":[{"term_months":12,"price":2.4}]}},{"sku":"l40s","gpu":"NVIDIA L40S","gpus_per_node":1,"region":"Dubai","availability":true,"prices":{"on_demand":{"status":"available","price":0.95}}},{"sku":"mystery","gpu":"NVIDIA T4","gpus_per_node":1,"prices":{"on_demand":{"status":"planned","price":null}}}]}"#)?
+    let ctx = FetchCtx.new("TheAI Cloud", "theai_cloud", "", "")
+    let offers = theai_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].sku == "theai_cloud-h100-sxm-12mo"
+    assert offers[0].config_label == "NVIDIA H100 12mo reserved"
+    assert offers[0].gpu_count == 2
+    assert offers[0].billing == .Reserved
+    assert offers[0].currency == "USD"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.4
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 4.8
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(m0) = offers[0].memory_per_gpu_gb else { return }
+    assert m0 == 80.0
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 160.0
+    assert offers[0].region_label == .Some("Dubai")
+    assert offers[0].country_code == .Some("AE")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].source == "api:theai_cloud"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "theai_cloud-l40s"
+    assert offers[1].config_label == "NVIDIA L40S"
+    assert offers[1].billing == .OnDemand
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.95
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 48.0
+    assert offers[1].stock_label == .Some("in stock")
+
+    assert offers[2].sku == "theai_cloud-mystery-unknown"
+    assert offers[2].config_label == "NVIDIA T4"
+    assert offers[2].per_gpu_usd_h.is_none()
+    assert offers[2].total_usd_h.is_none()
+    let .Some(k2) = offers[2].gpu_model_key else { return }
+    assert k2 == "t4-16gb"
+    let .Some(m2) = offers[2].memory_per_gpu_gb else { return }
+    assert m2 == 16.0
+}

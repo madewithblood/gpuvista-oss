@@ -1,0 +1,182 @@
+/// EmpirioLabs AI GPU catalogue (no key).
+/// GET https://api.empiriolabs.ai/v1/gpu/catalog
+/// Each model lists gpu_boxes with per-box hourly prices; the box rate covers the whole 1x/2x box.
+namespace gpuvista.adapters
+
+pub const EMPIRIOLABS_AI_URL: str = "https://api.empiriolabs.ai/v1/gpu/catalog"
+
+priv fn empiriolabs_ai_value_num(v: std.json.Value) -> Option<f64> {
+    let direct = v.as_f64()
+    if direct is .Some(x) { return finite(x) }
+    match v {
+        .Str { value } => {
+            let s = value.trim()
+            if s.len() == 0 || s.eq("N/A") { return Option<f64>.None }
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn empiriolabs_ai_num_field(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => empiriolabs_ai_value_num(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn empiriolabs_ai_spec_num(box: std.json.Value, key: str) -> Option<f64> {
+    match box.get_view("runtime_specs") {
+        .Some(specs) => match specs.get_view(key) {
+            .Some(v) => empiriolabs_ai_value_num(v),
+            .None => Option<f64>.None,
+        },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn empiriolabs_ai_value_text(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        .Bool { value } => if value { "true" } else { "false" },
+        _ => "",
+    }
+}
+
+priv fn empiriolabs_ai_part(value: str) -> str {
+    let low = std.text.lower(value)
+    let out = ""
+    for c in low.chars() {
+        let u: u32 = c
+        if (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 45 || u == 95 {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+priv fn empiriolabs_ai_positive_int(value: Option<f64>) -> Option<u64> {
+    match value {
+        .Some(v) => if v >= 1.0 { .Some(v.to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn empiriolabs_ai_avail_bool(value: Option<f64>) -> Option<bool> {
+    match value {
+        .Some(v) => .Some(v > 0.0),
+        .None => Option<bool>.None,
+    }
+}
+
+priv fn empiriolabs_ai_stock_label(value: Option<f64>) -> Option<str> {
+    match value {
+        .Some(v) => if v > 0.0 { .Some("in_stock") } else { .Some("out_of_stock") },
+        .None => Option<str>.None,
+    }
+}
+
+priv fn empiriolabs_ai_mem_per_gpu(mem: Option<f64>, n: u64) -> Option<f64> {
+    match mem {
+        .Some(m) => if m != 0.0 { .Some(m / n.to_f64()) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn empiriolabs_ai_push_item(
+    mut offers: Vec<gpuvista.domain.Offer>,
+    item: std.json.Value,
+    ctx: FetchCtx,
+) {
+    let name = json_text(item, "name") ?? ""
+    if name.len() == 0 { name = json_text(item, "slug") ?? "" }
+    let .Some(key) = gpuvista.domain.gpu_key_for(name) else { return }
+
+    let region_opt: Option<str> = match item.get_view("regions") {
+        .Some(regs) => if regs.is_array() && regs.len() > 0 {
+            match regs.at_view(0) {
+                .Some(v) => .Some(empiriolabs_ai_value_text(v)),
+                .None => Option<str>.None,
+            }
+        } else {
+            Option<str>.None
+        },
+        .None => Option<str>.None,
+    }
+
+    let name_raw = json_text(item, "name") ?? ""
+    let display = if name_raw.len() > 0 { name_raw } else { key.clone() }
+    let slug_raw = json_text(item, "slug") ?? ""
+    let slug_part = empiriolabs_ai_part(slug_raw)
+    let sku_tail = if slug_part.len() > 0 { slug_part } else { key.clone() }
+    let sku_base = "empirio-${sku_tail}"
+
+    match item.get_view("gpu_boxes") {
+        .Some(boxes) => if boxes.is_array() {
+            for i in 0..boxes.len() {
+                if boxes.at_view(i) is .Some(box) {
+                    let n = empiriolabs_ai_positive_int(empiriolabs_ai_num_field(box, "n")) ?? 1
+                    let .Some(per_box) = clean_price(empiriolabs_ai_num_field(box, "price_hourly")) else { continue }
+                    let per = gpuvista.domain.round_usd(per_box / n.to_f64())
+                    let mem = empiriolabs_ai_mem_per_gpu(empiriolabs_ai_spec_num(box, "gpu_memory_gb"), n)
+                    let total_vram = empiriolabs_ai_num_field(box, "vram_gb")
+                    let vcpus = empiriolabs_ai_positive_int(empiriolabs_ai_spec_num(box, "cpu_cores"))
+                    let ram_gb = empiriolabs_ai_spec_num(box, "memory_gb")
+                    let storage_gb = empiriolabs_ai_spec_num(box, "storage_gb")
+                    let avail = empiriolabs_ai_num_field(box, "available_count")
+                    let avail_bool = empiriolabs_ai_avail_bool(avail)
+                    let stock = empiriolabs_ai_stock_label(avail)
+                    let capacity = empiriolabs_ai_positive_int(avail)
+                    let avail_known = avail.is_some()
+
+                    let sku = "${sku_base}-x${n}"
+                    let config = "${n}x ${display} (EmpirioLabs)"
+                    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+                    o.gpu_model_key = .Some(key.clone())
+                    o.gpu_count = n
+                    o.per_gpu_usd_h = .Some(per)
+                    o.total_usd_h = .Some(gpuvista.domain.round_usd(per * n.to_f64()))
+                    o.memory_per_gpu_gb = mem
+                    o.total_vram_gb = total_vram
+                    o.vcpus = vcpus
+                    o.ram_gb = ram_gb
+                    o.storage_gb = storage_gb
+                    o.region_label = region_opt.clone()
+                    o.available_bool = avail_bool
+                    o.availability_known = avail_known
+                    o.capacity_available = capacity
+                    o.stock_label = stock
+                    o.source = "api:${ctx.slug}"
+                    set_raw(mut o, item)
+                    offers.push(move o)
+                }
+            }
+        },
+        .None => ()
+    }
+}
+
+priv fn empiriolabs_ai_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_object() { return offers }
+    match raw.get_view("data") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        empiriolabs_ai_push_item(mut offers, item, ctx)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn empiriolabs_ai_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(EMPIRIOLABS_AI_URL, [])?
+    empiriolabs_ai_parse(raw, ctx)
+}

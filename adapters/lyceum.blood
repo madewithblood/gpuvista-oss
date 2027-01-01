@@ -1,0 +1,223 @@
+/// Lyceum keyless live catalogue — GET https://api.lyceum.technology/api/v2/external/resources/available-resources.
+/// gpu_instances[] publish a real available flag, gpu_memory_gb per card and a node price_per_hour
+/// divided by gpu_count. The metered /external/pricing API needs a key and is not a GPU rate card.
+namespace gpuvista.adapters
+
+pub const LYCEUM_URL: str = "https://api.lyceum.technology/api/v2/external/resources/available-resources"
+
+priv fn lyceum_part(value: str) -> str {
+    let lower = std.text.lower(value)
+    let out = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            if pending && out.len() > 0 { out.push("-") }
+            pending = false
+            out.push(lower[i..i + 1])
+        } else {
+            if out.len() > 0 { pending = true }
+        }
+    }
+    out
+}
+
+priv fn lyceum_num(item: std.json.Value, key: str) -> Option<f64> {
+    match json_f64(item, key) {
+        .Some(x) => .Some(x),
+        .None => match json_text(item, key) {
+            .Some(t) => {
+                let s = t.trim()
+                if s.len() == 0 { return .None }
+                let f = std.num.parse_f64(s) catch { _ => return .None }
+                if std.f64.is_finite(f) { .Some(f) } else { .None }
+            }
+            .None => .None
+        }
+    }
+}
+
+priv fn lyceum_pos(x: Option<f64>) -> Option<f64> {
+    match x {
+        .Some(v) => if v >= 1.0 { .Some(v) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn lyceum_int(item: std.json.Value, key: str) -> Option<u64> {
+    match lyceum_pos(lyceum_num(item, key)) {
+        .Some(v) => .Some(v.to_u64()),
+        .None => .None,
+    }
+}
+
+priv fn lyceum_round2(v: f64) -> f64 {
+    let scaled = v * 100.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t = r.to_i64()
+    let t2: i64 = t
+    let out: f64 = t2.to_f64()
+    out / 100.0
+}
+
+priv fn lyceum_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * count.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn lyceum_bool(item: std.json.Value, key: str) -> Option<bool> {
+    match item.get_view(key) {
+        .Some(v) => {
+            if v.is_bool() { return v.as_bool() }
+            if v.is_number() {
+                match v.as_f64() {
+                    .Some(x) => return .Some(x != 0.0),
+                    .None => return .None,
+                }
+            }
+            if v.is_str() {
+                let raw = v.as_str() ?? ""
+                let s = std.text.lower(raw.trim())
+                if s == "true" || s == "yes" || s == "1" || s == "available" || s == "in_stock" {
+                    return .Some(true)
+                }
+                if s == "false" || s == "no" || s == "0" || s == "unavailable" || s == "out_of_stock" {
+                    return .Some(false)
+                }
+                return .None
+            }
+            .None
+        }
+        .None => .None,
+    }
+}
+
+priv fn lyceum_parse_item(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let gpu_type_raw = json_text(item, "gpu_type") ?? ""
+    let type_raw = json_text(item, "type") ?? ""
+    let name_raw = json_text(item, "name") ?? ""
+    let gpu_type = if gpu_type_raw.len() > 0 {
+        gpu_type_raw
+    } else if type_raw.len() > 0 {
+        type_raw.clone()
+    } else {
+        name_raw
+    }
+    let key = gpuvista.domain.gpu_key_for(gpu_type)
+
+    let c1 = lyceum_pos(lyceum_num(item, "gpu_count"))
+    let c2 = lyceum_pos(lyceum_num(item, "gpus"))
+    let c3 = lyceum_pos(lyceum_num(item, "gpu_quantity"))
+    let count_f: Option<f64> = match c1 {
+        .Some(v) => .Some(v),
+        .None => match c2 {
+            .Some(v) => Option<f64>.Some(v),
+            .None => c3,
+        },
+    }
+    let count = gpu_count_or_one(count_f)
+
+    let .Some(node_total) = clean_price(lyceum_num(item, "price_per_hour")) else { return }
+    let per = per_gpu(.Some(node_total), count)
+
+    let pub_mem = lyceum_num(item, "gpu_memory_gb")
+    let mem_gpu: Option<f64> = match pub_mem {
+        .Some(m) => if m > 0.0 { .Some(m) } else { lyceum_vram_for(key.clone(), 1) },
+        .None => lyceum_vram_for(key.clone(), 1),
+    }
+    let total_vram: Option<f64> = match pub_mem {
+        .Some(m) => if m > 0.0 { .Some(lyceum_round2(m * count.to_f64())) } else { lyceum_vram_for(key.clone(), count) },
+        .None => lyceum_vram_for(key.clone(), count),
+    }
+
+    let avail = lyceum_bool(item, "available")
+
+    let sku_parts: Vec<str> = []
+    sku_parts.push("lyceum")
+    let p_type = lyceum_part(type_raw)
+    if p_type.len() > 0 { sku_parts.push(p_type) }
+    let p_gpu = lyceum_part(gpu_type)
+    if p_gpu.len() > 0 { sku_parts.push(p_gpu) }
+    let sku = if sku_parts.len() > 0 { std.text.join(sku_parts, "-") } else { "lyceum-row-${idx}" }
+    let config = if gpu_type.len() > 0 {
+        gpu_type.clone()
+    } else if type_raw.len() > 0 {
+        type_raw
+    } else {
+        sku.clone()
+    }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = key.clone()
+    o.gpu_count = count
+    o.per_gpu_usd_h = per
+    o.total_usd_h = .Some(node_total)
+    o.currency = "USD"
+    o.billing = .OnDemand
+    o.vcpus = lyceum_int(item, "cpu_cores")
+    o.ram_gb = lyceum_num(item, "memory_gb")
+    o.memory_per_gpu_gb = mem_gpu
+    o.total_vram_gb = total_vram
+    o.available_bool = avail
+    o.availability_known = avail.is_some()
+    o.stock_label = match avail {
+        .Some(a) => .Some(if a { "available" } else { "unavailable" }),
+        .None => .None,
+    }
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn lyceum_collect(rows: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(item) {
+            lyceum_parse_item(item, ctx, i, mut offers)
+        }
+    }
+}
+
+priv fn lyceum_try_rows(raw: std.json.Value, key: str, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) -> bool {
+    match raw.get_view(key) {
+        .Some(rows) => {
+            if rows.is_array() {
+                lyceum_collect(rows, ctx, mut offers)
+                return true
+            }
+        }
+        .None => ()
+    }
+    false
+}
+
+priv fn lyceum_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if raw.is_array() {
+        lyceum_collect(raw, ctx, mut offers)
+    } else if raw.is_object() {
+        if !lyceum_try_rows(raw, "gpu_instances", ctx, mut offers) {
+            if !lyceum_try_rows(raw, "instances", ctx, mut offers) {
+                if !lyceum_try_rows(raw, "items", ctx, mut offers) {
+                    lyceum_try_rows(raw, "results", ctx, mut offers)
+                }
+            }
+        }
+    }
+    offers
+}
+
+pub fn lyceum_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(LYCEUM_URL, [])?
+    lyceum_parse(raw, ctx)
+}

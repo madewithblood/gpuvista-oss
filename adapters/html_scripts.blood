@@ -1,0 +1,1094 @@
+/// Generated static HTML extraction scripts (Tier E providers via blood-browser sidecar).
+/// Shared JS helper + per-provider JS evaluator bodies; generated 2026-12-31 from verified sidecar scripts.
+namespace gpuvista.adapters
+
+pub struct HtmlPageSpec {
+    pub url: str
+    pub script: str
+}
+
+pub fn html_shared_js() -> str {
+    r###"var FX={USD:1,US$:1,'$':1,EUR:1.0585,'€':1.0585,GBP:1.2707,'£':1.2707,INR:0.010692,'₹':0.010692,CHF:1.1494,SEK:0.09428,PLN:0.23806,CAD:0.6928,AUD:0.6482,SGD:0.7673,JPY:0.00615,'¥':0.00615,HKD:0.1275};
+var OFFERS=[], SEEN={};
+function norm(s){return String(s==null?'':s).replace(/[\u00a0\u2007\u202f]/g,' ').replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g,'-').replace(/\s+/g,' ').trim();}
+function slug(s){var x=norm(s).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');return x||'x';}
+function curCode(c){var s=norm(c).toUpperCase(); if(s==='$'||s==='US$'||s==='USD') return 'USD'; if(s==='€'||s==='EUR') return 'EUR'; if(s==='£'||s==='GBP') return 'GBP'; if(s==='₹'||s==='INR'||s==='RS') return 'INR'; if(s==='¥'||s==='JPY') return 'JPY'; if(s==='US$') return 'USD'; return s;}
+function num(raw){
+  var s=String(raw||'').replace(/\u00a0/g,' ').replace(/\s+/g,'');
+  if(s.indexOf(',')>=0 && s.indexOf('.')<0){ s=s.replace(',','.'); }
+  else if(s.indexOf(',')>=0 && s.indexOf('.')>=0){ s=s.replace(/,/g,''); }
+  var v=parseFloat(s); return isFinite(v)?v:null;
+}
+function txt(el){ if(!el) return ''; var t=(typeof el.innerText==='string')?el.innerText:el.textContent; return norm(t); }
+function qsa(sel,root){ try{return Array.from((root||document).querySelectorAll(sel));}catch(e){return [];} }
+function q(sel,root){ try{return (root||document).querySelector(sel);}catch(e){return null;} }
+function rowCells(tr){ var cs=Array.from(tr.children||[]); if(!cs.length) return [txt(tr)]; return cs.map(txt); }
+function tableRows(sel){ var out=[]; qsa((sel||'table')+' tr').forEach(function(tr){ var cells=rowCells(tr); var t=txt(tr); if(t) out.push({el:tr,cells:cells,t:t}); }); return out; }
+function usdAmount(amount,currency,unit,count,total){
+  var cur=curCode(currency||'USD'); var rate=FX[cur]||FX[currency]||null; if(!rate) return null;
+  var u=norm(unit||'hour').toLowerCase(); var factor=1;
+  if(/month|\bmo\b/.test(u)) factor=1/720;
+  else if(/week/.test(u)) factor=1/168;
+  else if(/day/.test(u)) factor=1/24;
+  else if(/second|\bsec\b|\/s\b|per s\b/.test(u)) factor=3600;
+  else if(/minute|\bmin\b/.test(u)) factor=60;
+  var a=num(amount); if(a===null||a<=0) return null;
+  var per=a*rate*factor;
+  var c=count>0?count:1;
+  if(total) per=per/c;
+  per=Math.round(per*1e6)/1e6;
+  if(!(per>0)||per>100000) return null;
+  return per;
+}
+function add(o){
+  if(!o||!o.gpu) return null;
+  var count=(o.gpu_count&&o.gpu_count>0)?Math.floor(o.gpu_count):1;
+  var per=usdAmount(o.price,o.currency||'USD',o.unit||'hour',count,!!o.total);
+  if(per===null) return null;
+  var billing=o.billing||'on_demand';
+  var base=o.sku?slug(o.sku):slug(o.gpu+'-'+billing+'-'+count+'x');
+  var sku=base, n=2;
+  while(SEEN[sku]){ sku=base+'-'+(n++); }
+  SEEN[sku]=1;
+  var av=(typeof o.available==='boolean')?o.available:null;
+  var row={sku:sku,gpu:String(o.gpu),gpu_count:count,per_gpu_usd_h:per,total_usd_h:Math.round(per*count*1e6)/1e6,billing:billing,
+    label:norm(o.label||o.gpu).slice(0,240),region:norm(o.region||''),country:norm(o.country||'').toUpperCase(),
+    available:av,availability_known:av!==null,stock:norm(o.stock||''),capacity:(typeof o.capacity==='number'?o.capacity:null),
+    url:o.url||'',memory_gb:(typeof o.memory_gb==='number'&&o.memory_gb>0?o.memory_gb:null)};
+  OFFERS.push(row); return row;
+}
+function finish(){ return {offers:OFFERS}; }
+var GPU_SRC='(?:NVIDIA\\s+|AMD\\s+|Intel\\s+)?(?:HGX\\s+|DGX\\s+)?(?:GB300(?:\\s+NVL72)?|GB200(?:\\s+NVL72)?|B300|B200|H200(?:\\s+(?:SXM5?|NVL|80GB))?|H100(?:\\s+(?:SXM5?|PCIe|NVL|HGX|80GB))?|A100(?:\\s+(?:SXM4?|PCIe|80GB|40GB))?|A800|H800|L40S|L40|L4|A10G?|A40|A30|V100|T4|RTX\\s*PRO\\s*6000(?:\\s*Blackwell)?|RTX\\s*PRO\\s*\\d{4}(?:\\s*Blackwell)?|RTX\\s*[456]0\\d{0,2}(?:\\s*Ti)?(?:\\s*Ada)?|RTX\\s*A?[456]000(?:\\s*Ada)?|RTX\\s*6000\\s*Ada|RTX\\s*A6000|MI355X|MI350X?|MI325X|MI300X?|MI250X|MI210|Gaudi\\s*2?|GH200)';
+function findGpus(text){
+  var re=new RegExp('\\b'+GPU_SRC+'\\b','gi'); var out=[],m,seen={};
+  while((m=re.exec(text))!==null){
+    var raw=norm(m[0]); var key=raw.toLowerCase(); if(seen[key]) continue; seen[key]=1;
+    var before=text.slice(Math.max(0,m.index-12),m.index); var after=text.slice(re.lastIndex,re.lastIndex+12);
+    var cnt=1; var mb=before.match(/(\d{1,2})\s*[x×]\s*$/); if(mb) cnt=parseInt(mb[1],10);
+    var ma=after.match(/^\s*[x×]\s*(\d{1,2})/); if(ma) cnt=parseInt(ma[1],10);
+    out.push({name:raw,count:cnt,index:m.index,raw:m[0]});
+  }
+  return out;
+}
+function parsePrices(text){
+  var out=[],seen={};
+  // symbol/code before amount
+  var re=/(US\$|USD|EUR|GBP|INR|CHF|SEK|PLN|CAD|AUD|SGD|JPY|\$|€|£|₹|¥)\s?([0-9][0-9.,\s]{0,14})(?:\s*(?:\/|per\s*)\s*(GPU[\s\-]?hr|GPU[\s\-]?hour|GPU[\s\-]?month|GPU|hr|hour|mo|month|monthly|second|sec|minute|min|\/s))?/gi;
+  var m;
+  while((m=re.exec(text))!==null){
+    var amt=num(m[2]); if(amt===null||amt<=0) continue;
+    var tail=text.slice(re.lastIndex,re.lastIndex+18);
+    var unit=(m[3]||'').toLowerCase();
+    if(!unit){ var tm=tail.match(/gpu[\s\-]?hr|gpu[\s\-]?hour|gpu[\s\-]?month|\/gpu|\bhr\b|\bhour\b|\bmonth\b|\bmo\b|\/s\b|\bsec\b|\bsecond\b/i); if(tm) unit=tm[0].toLowerCase(); }
+    var key=m[1]+'|'+amt+'|'+unit; if(seen[key]) continue; seen[key]=1;
+    out.push({currency:m[1],amount:amt,unit:unit,index:m.index,raw:m[0]});
+  }
+  // amount before currency code/symbol
+  var re2=/([0-9][0-9.,]{0,14})\s*(US\$|USD|EUR|GBP|INR|CHF|SEK|PLN|CAD|AUD|SGD|JPY|\$|€|£|₹|¥)(?:\s*(?:\/|per\s*)\s*(GPU[\s\-]?hr|GPU[\s\-]?hour|GPU|hr|hour|mo|month|second|sec|min|minute))?/gi;
+  while((m=re2.exec(text))!==null){
+    var amt2=num(m[1]); if(amt2===null||amt2<=0) continue;
+    var tail2=text.slice(re2.lastIndex,re2.lastIndex+18);
+    var unit2=(m[3]||'').toLowerCase();
+    if(!unit2){ var tm2=tail2.match(/gpu[\s\-]?hr|gpu[\s\-]?hour|\/gpu|\bhr\b|\bhour\b|\bmonth\b|\bmo\b|\/s\b|\bsec\b|\bsecond\b/i); if(tm2) unit2=tm2[0].toLowerCase(); }
+    var key2=m[2]+'|'+amt2+'|'+unit2; if(seen[key2]) continue; seen[key2]=1;
+    out.push({currency:m[2],amount:amt2,unit:unit2,index:m.index,raw:m[0]});
+  }
+  out.sort(function(a,b){return a.index-b.index;}); return out;
+}
+function nearestGpu(gpus, idx){
+  var best=null;
+  for(var i=0;i<gpus.length;i++){
+    var g=gpus[i]; var end=g.index+g.name.length; var d=(g.index>=idx)?g.index-idx:(idx>=end?idx-end:0);
+    if(!best||d<best.dist) best={gpu:g,dist:d};
+  }
+  return best;
+}
+function extractLeaf(opts){
+  opts=opts||{};
+  var maxLen=opts.maxLen||600;
+  var exclude=opts.exclude||null, include=opts.include||null;
+  var walker=document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+  var node; var visited=[];
+  while((node=walker.nextNode())){
+    var val=node.nodeValue||''; if(!/(US\$|USD|EUR|GBP|INR|CHF|SEK|PLN|CAD|AUD|SGD|JPY|\$|€|£|₹|¥)/i.test(val)) continue;
+    var el=node.parentElement; if(!el) continue;
+    if(/^(SCRIPT|STYLE|NOSCRIPT)$/i.test(el.tagName)) continue;
+    var cur=el, chosen=null;
+    for(var up=0; up<(opts.up||8) && cur && cur!==document.body; up++){
+      var tx=txt(cur); if(tx.length>maxLen) break;
+      if(findGpus(tx).length){ chosen=cur; break; }
+      cur=cur.parentElement;
+    }
+    if(!chosen) continue;
+    if(visited.indexOf(chosen)>=0) continue; visited.push(chosen);
+    var t=txt(chosen);
+    if(include && !include.test(t)) continue;
+    if(exclude && exclude.test(t)) continue;
+    var gpus=findGpus(t); var prices=parsePrices(t);
+    if(!gpus.length||!prices.length) continue;
+    for(var pi=0; pi<prices.length; pi++){
+      var p=prices[pi]; var ng=nearestGpu(gpus,p.index); if(!ng||ng.dist>(opts.maxDist||240)) continue;
+      var cur=p.currency; var unit=p.unit||opts.unit||'hour';
+      if(/gpu[\s\-]?hr|gpu[\s\-]?hour|hour\/gpu|hr\/gpu/.test(unit)) unit='hour';
+      if(unit===''||unit==='gpu'){ unit=opts.unit||'hour'; }
+      if(opts.requireUnit && !p.unit) continue;
+      var o={gpu:ng.gpu.name,gpu_count:ng.gpu.count,price:p.amount,currency:cur||opts.currency||'USD',unit:unit,billing:opts.billing||'on_demand',label:t,region:opts.region||'',country:opts.country||'',url:opts.url||'',available:opts.available,stock:opts.stock||''};
+      if(opts.suffix) o.sku=slug(ng.gpu.name)+'-'+opts.suffix;
+      add(o);
+    }
+  }
+}
+function onlyMinPerGpu(){
+  var best={};
+  OFFERS.forEach(function(o){ var k=o.gpu.toLowerCase(); if(!best[k]||o.per_gpu_usd_h<best[k].per_gpu_usd_h) best[k]=o; });
+  var out=[]; for(var k in best){ out.push(best[k]); }
+  OFFERS=out; return out;
+}
+"###
+}
+
+pub fn html_page_for(slug: str) -> Option<HtmlPageSpec> {
+    if slug.eq("acecloud") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://acecloud.ai/pricing/gpu/",
+            script: r###"
+var done={};
+qsa('body *').forEach(function(el){
+  var t=txt(el); if(!t||t.length>520) return;
+  if(!/Starting at/i.test(t)||!/₹/.test(t)) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  for(var i=0;i<el.children.length;i++){
+    var ct=txt(el.children[i]);
+    if(/Starting at/i.test(ct)&&/₹/.test(ct)&&findGpus(ct).length) return;
+  }
+  var g=gpus[0]; var gpu=g.name; var key=gpu.toLowerCase()+'|'+t.length; if(done[key]) return; done[key]=1;
+  var mon=t.match(/₹\s?([\d,]+)\s*\/month/i);
+  var hour=t.match(/or\s*₹\s?([\d,.]+)\s*per hour/i);
+  var label=norm(t).slice(0,220);
+  if(hour){ add({gpu:gpu,gpu_count:1,price:parseFloat(hour[1].replace(/,/g,'')),currency:'INR',unit:'hour',billing:'on_demand',label:label,sku:slug(gpu)+'-hourly',region:'Noida',country:'IN',url:'https://acecloud.ai/pricing/gpu/'}); }
+  if(mon){ add({gpu:gpu,gpu_count:1,price:parseFloat(mon[1].replace(/,/g,'')),currency:'INR',unit:'month',billing:'reserved',label:label,sku:slug(gpu)+'-monthly',region:'Noida',country:'IN',url:'https://acecloud.ai/pricing/gpu/'}); }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("avian") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.avian.io/pricing",
+            script: r###"
+var rows=tableRows('table');
+var terms=['1m','3m','6m','12m','24m','36m'];
+rows.forEach(function(r){
+  if(r.cells.length<4) return;
+  var head=r.cells[0]; if(!/NVIDIA|AMD/i.test(head)) return;
+  var gpu=head.split('·')[0].trim();
+  for(var i=1;i<r.cells.length && i<=6;i++){
+    var c=r.cells[i]; if(/—|SOLD OUT/i.test(c) && !/\$/.test(c)) continue;
+    var pm=c.match(/\$([0-9.]+)\/hr/i); if(!pm) continue;
+    var sold=/sold out/i.test(c);
+    add({gpu:gpu,gpu_count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:'reserved',label:gpu+' reserved '+terms[i-1],sku:slug(gpu)+'-'+terms[i-1],available:sold?false:null,stock:sold?'Sold out':'',url:'https://avian.io/pricing'});
+  }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("beyond-pl") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.beyond.pl/en/services/gpu-as-a-service-gpuaas/",
+            script: r###"
+var t=txt(document.body);
+var m=t.match(/NVIDIA DGX B200\s*\(8 GPUs\)[^$]{0,80}\$([0-9.]+)\s*\/hour\/GPU/i);
+if(m){ add({gpu:'B200',gpu_count:8,price:parseFloat(m[1]),currency:'USD',unit:'hour',billing:'reserved',label:'NVIDIA DGX B200 (8 GPUs) reserved',sku:'b200-dgx-reserved',country:'PL',region:'Poland',url:'https://www.beyond.pl/en/services/gpu-as-a-service-gpuaas/'}); }
+return finish();
+"###
+        })
+    } else if slug.eq("breezehost") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.breezehost.io/gpu/",
+            script: r###"
+var t=txt(document.body); var title=document.title;
+var spot=(t.match(/Spot from \$([0-9.]+)\s*\/hr/i)||t.match(/SPOT[\s\S]{0,120}?\$([0-9.]+)/i)||[]);
+var on=(title.match(/On-Demand \$([0-9.]+)\/hr/i)||t.match(/\$([0-9.]+)\s*\/hour/i)||[]);
+var mon=(t.match(/\$([0-9,.]+)\s*\/month/i)||[]);
+if(spot[1]) add({gpu:'RTX 5090',gpu_count:1,price:parseFloat(spot[1]),currency:'USD',unit:'hour',billing:'spot',label:'RTX 5090 32GB spot',sku:'rtx-5090-spot',available:false,stock:'out_of_stock',memory_gb:32,url:'https://www.breezehost.io/gpu/'});
+if(on[1]) add({gpu:'RTX 5090',gpu_count:1,price:parseFloat(on[1]),currency:'USD',unit:'hour',billing:'on_demand',label:'RTX 5090 32GB on-demand',sku:'rtx-5090-on-demand',available:false,stock:'out_of_stock',memory_gb:32,url:'https://www.breezehost.io/gpu/'});
+if(mon[1]) add({gpu:'RTX 5090',gpu_count:1,price:parseFloat(mon[1].replace(/,/g,'')),currency:'USD',unit:'month',billing:'reserved',label:'RTX 5090 32GB monthly',sku:'rtx-5090-monthly',available:false,stock:'out_of_stock',memory_gb:32,url:'https://www.breezehost.io/gpu/'});
+return finish();
+"###
+        })
+    } else if slug.eq("canopywave") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://canopywave.com/pricing",
+            script: r###"
+var trs=tableRows('table');
+trs.forEach(function(r){
+  if(!r.cells.length) return;
+  var header=r.cells.join(' ');
+  var last=r.cells[r.cells.length-1]||'';
+  if(!/\$[0-9.]/.test(last)) return;
+  var gpus=findGpus(r.t);
+  if(!gpus.length) return;
+  var pm=last.match(/\$([0-9.]+)/); if(!pm) return;
+  var g=gpus[0]; var cnt=g.count; if(cnt<1) cnt=1;
+  // detect explicit leading 2x/4x/8x
+  var cm=r.cells[0].match(/^(\d+)\s*x\s*/i); if(cm) cnt=parseInt(cm[1],10);
+  add({gpu:g.name,gpu_count:cnt,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:'on_demand',label:r.t,sku:slug(g.name+'-'+cnt+'x'),url:'https://canopywave.com/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("cerebrium") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.cerebrium.ai/pricing",
+            script: r###"
+var done={};
+qsa('div,li,tr,p,span').forEach(function(el){
+  var t=txt(el); if(!t||t.length>90||!/\$[0-9.]+\/s\b/i.test(t)) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  for(var i=0;i<el.children.length;i++){ var ct=txt(el.children[i]); if(/\$[0-9.]+\/s/i.test(ct)&&findGpus(ct).length) return; }
+  var pm=t.match(/\$([0-9.]+)\/s/i); if(!pm) return;
+  var nm=t.replace(/\$[0-9.,]+\/s.*$/,'').trim(); if(!nm) nm=gpus[0].name;
+  if(/cpu/i.test(nm)) return;
+  var key=slug(nm); if(done[key]) return; done[key]=1;
+  add({gpu:nm,gpu_count:1,price:parseFloat(pm[1]),currency:'USD',unit:'second',billing:'on_demand',label:nm+' per second',sku:key,url:'https://www.cerebrium.ai/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("cirrascale") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.cirrascale.com/pricing",
+            script: r###"
+extractLeaf({maxLen:420, up:9, exclude:/No Surprises|hourly pricing|billing model/i, currency:'USD', unit:'hour', billing:'on_demand', url:'https://www.cirrascale.com/pricing'});
+return finish();
+"###
+        })
+    } else if slug.eq("civo") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.civo.com/pricing",
+            script: r###"
+var done={};
+qsa('table').forEach(function(tb){
+  var trs=Array.from(tb.querySelectorAll('tr')); if(trs.length<2) return;
+  var hdr=Array.from(trs[0].children).map(function(c){return norm(c.textContent)});
+  var onIdx=-1, resIdx=-1;
+  hdr.forEach(function(h,i){ if(/on-demand/i.test(h)) onIdx=i; if(/commitment/i.test(h)) resIdx=i; });
+  if(onIdx<0||resIdx<0) return;
+  for(var r=1;r<trs.length;r++){
+    var cells=Array.from(trs[r].children).map(function(c){return norm(c.innerText||c.textContent)});
+    if(cells.length<=Math.max(onIdx,resIdx)) continue;
+    var rowT=cells.join(' | '); var gpus=findGpus(rowT); if(!gpus.length) continue;
+    var g=gpus[0]; var cnt=g.count;
+    var cm=rowT.match(/(\d+)\s*x\s+/i); if(cm) cnt=parseInt(cm[1],10);
+    var gname=g.name; var memm=rowT.match(/(?:-\s*)?(\d+)\s*GB/i);
+    var cpu=cells[2]||''; var ram=cells[1]||'';
+    var baseSku=slug(gname+'-'+cnt+'x-'+cpu+'vcpu');
+    var pmOn=cells[onIdx].match(/\$([0-9.]+)/); var pmRes=cells[resIdx].match(/\$([0-9.]+)/);
+    var label=rowT.slice(0,230);
+    if(pmOn){ add({gpu:gname,gpu_count:cnt,price:parseFloat(pmOn[1]),currency:'USD',unit:'hour',total:true,billing:'on_demand',label:label,sku:baseSku+'-od',url:'https://www.civo.com/pricing'}); }
+    if(pmRes){ add({gpu:gname,gpu_count:cnt,price:parseFloat(pmRes[1]),currency:'USD',unit:'hour',total:true,billing:'reserved',label:label,sku:baseSku+'-36m',url:'https://www.civo.com/pricing'}); }
+  }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("cloudferro") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.cloudferro.com/pricing/",
+            script: r###"
+function cfGpu(model,rowText,cnt,vram){
+  var s=(model+' '+rowText).toLowerCase();
+  if(/rtx\s*_?pro\s*_?6000|rtx\s*pro\s*6000/.test(s)) return 'RTX PRO 6000';
+  if(/rtx\s*_?a?6000|a6000/.test(s)) return 'RTX A6000';
+  if(/h100/.test(s)) return 'H100 80GB';
+  if(/h200/.test(s)) return 'H200';
+  if(/l40s/.test(s)) return 'L40S';
+  if(/b300/.test(s)) return 'B300';
+  if(/b200/.test(s)) return 'B200';
+  if(/a100/.test(s)){ if(vram && cnt && vram/cnt>=70) return 'A100 80GB'; return 'A100 40GB'; }
+  return null;
+}
+var seen={};
+qsa('table').forEach(function(tb){
+  var trs=Array.from(tb.querySelectorAll('tr')); if(trs.length<2) return;
+  var hdrIdx=-1, hrIdx=-1, nameIdx=-1, vramIdx=-1;
+  for(var r=0;r<Math.min(4,trs.length);r++){
+    var cells=Array.from(trs[r].children).map(function(c){return norm(c.textContent)});
+    for(var i=0;i<cells.length;i++){
+      if(/per hour\s*\(EUR\)/i.test(cells[i])){ hdrIdx=r; hrIdx=i; }
+      if(/Available VM|^VM$|^VM\*|^vm\*|^vm\*\*|^vm\*\*\*$/i.test(cells[i])) nameIdx=i;
+      if(/vGPU RAM/i.test(cells[i])) vramIdx=i;
+      if(/^per hour/i.test(cells[i]) && hrIdx<0){ hdrIdx=r; hrIdx=i; }
+    }
+  }
+  if(hdrIdx<0||hrIdx<0) return;
+  for(var r=hdrIdx+1;r<trs.length;r++){
+    var cells=Array.from(trs[r].children).map(function(c){return norm(c.innerText||c.textContent)});
+    if(cells.length<=hrIdx) continue;
+    var model=(nameIdx>=0?cells[nameIdx]:cells[0])||''; if(!model) continue;
+    var rowT=cells.join(' | ');
+    if(/1\/[248]\b/i.test(rowT) && !/full/i.test(rowT)) continue;
+    if(!/(gpu\.|vgpu\.|vm\.|h100|h200|a100|a6000|l40s|b200|b300)/i.test(model)) continue;
+    if(/^vgpu\./i.test(model)) continue;
+    var pm=cells[hrIdx].match(/([0-9]+(?:[.,][0-9]+)?)/); if(!pm) continue;
+    var hourly=num(pm[1]); if(!hourly||hourly<=0) continue;
+    var cnt=1;
+    var mx=model.match(/x(\d+)/i); if(mx) cnt=parseInt(mx[1],10);
+    else { var md=model.match(/\.(\d+)$/); if(md) cnt=parseInt(md[1],10); }
+    if(cnt<1) cnt=1;
+    var vram=vramIdx>=0?num((cells[vramIdx]||'').replace(/[^0-9.,]/g,'')):null;
+    var gpu=cfGpu(model,rowT,cnt,vram); if(!gpu) continue;
+    var base=slug(model);
+    if(seen[base]) continue; seen[base]=1;
+    add({gpu:gpu,gpu_count:cnt,price:hourly,currency:'EUR',unit:'hour',total:true,billing:'on_demand',label:rowT.slice(0,230),sku:base,url:'https://www.cloudferro.com/pricing/'});
+  }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("coreweave") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://coreweave.com/pricing",
+            script: r###"
+var done={};
+qsa('.table-grid').forEach(function(row){
+  var tc=norm(row.textContent||'');
+  if(!/On-Demand Price:/.test(tc)) return;
+  var nameEl=q('.table-model-name',row); var model=nameEl?norm(nameEl.textContent||''):'';
+  if(!model){ var cells=Array.from(row.children); model=cells.length?norm(cells[0].textContent||''):''; }
+  if(!model) return;
+  var cells=Array.from(row.children); var cnt=1;
+  if(cells.length>1){ var cc=cells[1].cloneNode(true); qsa('sup',cc).forEach(function(s){s.remove();}); var cm=norm(cc.textContent||'').match(/(\d+)/); if(cm) cnt=parseInt(cm[1],10); }
+  if(cnt<1||cnt>16) cnt=1;
+  var od=tc.match(/On-Demand Price:\s*(?:\$([0-9.]+)\s*\/\s*Hour|Contact sales)/i);
+  var sp=tc.match(/Spot Price:\s*(?:\$([0-9.]+)\s*\/\s*Hour|Contact sales)/i);
+  var gpus=findGpus(model); var gpu=gpus.length?gpus[0].name:model;
+  if(od && od[1]) add({gpu:gpu,gpu_count:cnt,price:parseFloat(od[1]),currency:'USD',unit:'hour',total:true,billing:'on_demand',label:model+' on-demand',sku:slug(model)+'-od',url:'https://coreweave.com/pricing'});
+  if(sp && sp[1]) add({gpu:gpu,gpu_count:cnt,price:parseFloat(sp[1]),currency:'USD',unit:'hour',total:true,billing:'spot',label:model+' spot',sku:slug(model)+'-spot',url:'https://coreweave.com/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("crusoe") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://crusoe.ai/cloud/pricing/",
+            script: r###"
+var lists=qsa('.w-dyn-items').filter(function(el){
+  var t=txt(el); return el.children.length>=10 && (/Vera Rubin|MI300X/i.test(t) || /\$9\.90|GPU-hr/i.test(t));
+});
+var models=[], prices=[];
+lists.forEach(function(l){
+  var kids=Array.from(l.children).map(txt).filter(Boolean);
+  if(kids.length<9) return;
+  if(kids[0] && /Vera Rubin|GB300|B300/i.test(kids[0])) models=kids;
+  else if(kids.some(function(x){return /Contact sales|\$|GPU-hr/i.test(x);})) prices=kids;
+});
+if(!models.length || !prices.length) return finish();
+var n=Math.min(models.length,prices.length);
+for(var i=0;i<n;i++){
+  var m=models[i].match(/(.*?)\s+(\d+)GB\s+([A-Z0-9]+)?/i);
+  var gpu=m?m[1].trim():models[i].split(/\s+\d/)[0].trim();
+  gpu=gpu.replace(/\s+$/, '');
+  var pt=prices[i].match(/\$([0-9.]+)\s*\/\s*GPU-hr/i); if(!pt) continue;
+  var variant=(models[i].match(/A100.*?(SXM|PCIe)/i)||[])[1]||'';
+  var sku=slug(gpu+(variant?'-'+variant:''));
+  var mem=m?parseFloat(m[2]):null;
+  add({gpu:gpu,gpu_count:1,price:parseFloat(pt[1]),currency:'USD',unit:'hour',billing:'on_demand',label:models[i],sku:sku,memory_gb:mem||null,url:'https://crusoe.ai/cloud/pricing/'});
+}
+return finish();
+"###
+        })
+    } else if slug.eq("database-mart") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.databasemart.com/gpu-server",
+            script: r###"
+var done={};
+qsa('body *').forEach(function(el){
+  var t=txt(el); if(!t||t.length>520) return;
+  if(!/\/mo\b/i.test(t)||!/\$/.test(t)) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  for(var i=0;i<el.children.length;i++){ var ct=txt(el.children[i]); if(/\/mo\b/i.test(ct)&&/\$/.test(ct)&&findGpus(ct).length) return; }
+  var pm=t.match(/\$\s?([0-9,.]+)\s*\/\s*mo/i); if(!pm) return;
+  var g=gpus[0]; var price=parseFloat(pm[1].replace(/,/g,''));
+  var name=t.split('$')[0].slice(0,90).trim();
+  var sku=slug(g.name+'-'+name).slice(0,80);
+  if(done[sku]) return; done[sku]=1;
+  add({gpu:g.name,gpu_count:g.count>0?g.count:1,price:price,currency:'USD',unit:'month',billing:'reserved',label:t.slice(0,220),sku:sku,country:'US',region:'USA',url:'https://www.databasemart.com/gpu-server'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("digitalocean") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.digitalocean.com/pricing/gpu-droplets",
+            script: r###"
+var done={};
+qsa('body *').forEach(function(el){
+  var t=txt(el); if(!t||t.length>300) return;
+  if(!/\/GPU\/hour/i.test(t)) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  for(var i=0;i<el.children.length;i++){ var ct=txt(el.children[i]); if(/\/GPU\/hour/i.test(ct)&&findGpus(ct).length) return; }
+  var pm=t.match(/\$([0-9.]+)\s*\/GPU\/hour/i); if(!pm) return;
+  var low=t.toLowerCase(); var billing='on_demand';
+  if(/12 month reserved/.test(low)) billing='reserved';
+  else if(/spot price/.test(low)) billing='spot';
+  var g=gpus[0]; var key=(g.name+'|'+billing).toLowerCase(); if(done[key]) return; done[key]=1;
+  add({gpu:g.name,gpu_count:g.count>0?g.count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:billing,label:t.slice(0,200),sku:slug(g.name)+'-'+billing,url:'https://www.digitalocean.com/pricing/gpu-droplets'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("enverge") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://enverge.ai/gpu-pricing",
+            script: r###"
+var done={};
+qsa('div.rounded-lg.border').forEach(function(el){
+  var t=txt(el); if(t.length>400 || !/\$[0-9.]+\s*\/hour/i.test(t)) return;
+  if(/GPU Pricing Calculator|Calculate your costs/i.test(t)) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  var g=gpus[0]; var pm=t.match(/\$([0-9.]+)\s*\/hour/i); if(!pm) return;
+  var key=(g.name+'|'+pm[1]).toLowerCase(); if(done[key]) return; done[key]=1;
+  add({gpu:g.name,gpu_count:g.count>0?g.count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:'on_demand',label:t,sku:slug(g.name)+'-on-demand',region:'US',country:'US',url:'https://enverge.ai/gpu-pricing',available:true});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("gmi-cloud") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.gmicloud.ai/en/pricing",
+            script: r###"
+extractLeaf({maxLen:230, up:8, include:/from \$[0-9.]+\s*\/GPU-hour/i, unit:'hour', currency:'USD', billing:'on_demand', url:'https://www.gmicloud.ai/en/pricing'});
+return finish();
+"###
+        })
+    } else if slug.eq("gpuaas") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://gpuaas.com/cluster",
+            script: r###"
+var done={};
+qsa('body *').forEach(function(el){
+  var t=txt(el); if(!t || t.length>360) return;
+  if(!/Price Range/i.test(t)) return;
+  var m=t.match(/\$([0-9.]+)\s*-\s*\$([0-9.]+)\s*\/hr/i); if(!m) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  // skip if child already has complete price range + GPU
+  for(var i=0;i<el.children.length;i++){ var ct=txt(el.children[i]); if(/Price Range/i.test(ct)&&findGpus(ct).length&&/\$[0-9.]+\s*-\s*\$[0-9.]+\s*\/hr/i.test(ct)) return; }
+  var gpu=gpus[0].name; var key=gpu.toLowerCase(); if(done[key]) return; done[key]=1;
+  var capm=t.match(/Total GPUs\s*([\d,]+)/i); var cap=capm?parseInt(capm[1].replace(/,/g,''),10):null;
+  var avail=!/coming soon/i.test(t);
+  add({gpu:gpu,gpu_count:1,price:parseFloat(m[1]),currency:'USD',unit:'hour',billing:'on_demand',label:t,sku:slug(gpu)+'-from',capacity:cap,available:avail,stock:avail?'':'Coming soon',url:'https://gpuaas.com/cluster'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("hetzner") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.hetzner.com/dedicated-rootserver/matrix-gpu/",
+            script: r###"
+function deepText(root){
+  var s='';
+  function walk(n){
+    if(n.nodeType===3){ s+=(n.nodeValue||'')+' '; }
+    else if(n.nodeType===1 || n.nodeType===11){ if(n.shadowRoot) walk(n.shadowRoot); for(var c=n.firstChild;c;c=c.nextSibling) walk(c); }
+  }
+  walk(root); return norm(s);
+}
+qsa('.baremetal-product').forEach(function(card){
+  var t=txt(card)+' '+deepText(card);
+  var nameM=t.match(/(GEX\d+)/i); if(!nameM) return;
+  var name=nameM[1].toUpperCase();
+  var clean=t.replace(/[™®]/g,'');
+  var gpus=findGpus(clean); if(!gpus.length) return;
+  var g=gpus[0];
+  var cntM=t.match(/(\d+)\s*x\s+NVIDIA/i); var cnt=cntM?parseInt(cntM[1],10):1;
+  var mo=t.match(/€\s*([0-9.,]+)\s*per month/i);
+  var hr=t.match(/€\s*([0-9.,]+)\s*per hour/i);
+  var mem=(t.match(/▪︎\s*(\d+)\s*GB/i)||t.match(/(?:4x\s*)?(\d+)\s*GB\s+GDDR7/i)||[])[1];
+  if(mo&&mo[1]) add({gpu:g.name,gpu_count:cnt,price:num(mo[1]),currency:'EUR',unit:'month',total:true,billing:'reserved',label:name+' monthly (excl. VAT) '+t.slice(0,120),sku:name+'-monthly',memory_gb:mem?parseFloat(mem):null,url:'https://www.hetzner.com/dedicated-rootserver/matrix-gpu/'});
+  if(hr&&hr[1]) add({gpu:g.name,gpu_count:cnt,price:num(hr[1]),currency:'EUR',unit:'hour',total:true,billing:'on_demand',label:name+' hourly (excl. VAT) '+t.slice(0,120),sku:name+'-hourly',memory_gb:mem?parseFloat(mem):null,url:'https://www.hetzner.com/dedicated-rootserver/matrix-gpu/'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("hexabyte") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://hexabyte.se/en/gpu/",
+            script: r###"
+qsa('article.gpu-price-card, .gpu-price-card').forEach(function(card){
+  var nameEl=q('.gpu-price-card__name',card); var plan=nameEl?txt(nameEl):'';
+  if(!plan) return;
+  var lines=qsa('.gpu-price-card__line',card);
+  var hourly=null, monthly=null;
+  lines.forEach(function(ln){
+    var e=q('[data-currency-value="eur"]',ln); var t=e?txt(e):txt(ln);
+    var m=t.match(/€\s?([0-9.,]+)/); if(!m) return;
+    if(/\/\s*hour/i.test(txt(ln))) hourly=parseFloat(m[1].replace(',','.'));
+    else if(/\/\s*month/i.test(txt(ln))) monthly=parseFloat(m[1].replace(',','.'));
+  });
+  var bodyT=txt(card); var cm=bodyT.match(/(\d+)\s*x\s+Nvidia\s+L4/i); var cnt=cm?parseInt(cm[1],10):1;
+  var key=slug(plan);
+  if(hourly) add({gpu:'L4',gpu_count:cnt,price:hourly,currency:'EUR',unit:'hour',billing:'on_demand',label:plan+' L4 hourly',sku:key+'-hourly',available:false,stock:'waitlist',country:'SE',region:'Umea',url:'https://hexabyte.se/en/gpu/'});
+  if(monthly) add({gpu:'L4',gpu_count:cnt,price:monthly,currency:'EUR',unit:'month',billing:'reserved',label:plan+' L4 monthly',sku:key+'-monthly',available:false,stock:'waitlist',country:'SE',region:'Umea',url:'https://hexabyte.se/en/gpu/'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("hostinger") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.hostinger.com/gpu-hosting",
+            script: r###"
+qsa('.h-gpu-pricing-card').forEach(function(card,idx){
+  var t=txt(card);
+  var h=q('h3,h2,h4',card); var title=h?txt(h):'';
+  if(!title) return;
+  var pm=t.match(/From\s*\$\s*([0-9.,]+)\s*\/\s*hour/i); if(!pm) return;
+  var gpu=title;
+  var gpus=findGpus(gpu); if(gpus.length) gpu=gpus[0].name;
+  add({gpu:gpu,gpu_count:1,price:num(pm[1]),currency:'USD',unit:'hour',billing:'on_demand',label:title+' GPU hosting (from $'+pm[1]+'/hour)',sku:slug(title),url:'https://www.hostinger.com/gpu-hosting'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("huggingface") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://huggingface.co/pricing",
+            script: r###"
+var mom=null;
+qsa('table').forEach(function(tb){
+  var hdr=txt(tb.querySelector('tr')||tb);
+  if(!/Accelerator/i.test(hdr)||!/Hourly price/i.test(hdr)) return;
+  if(mom) return; mom=tb;
+});
+if(mom){
+  var trs=Array.from(mom.querySelectorAll('tr')).slice(1);
+  trs.forEach(function(tr){
+    var cells=Array.from(tr.children).map(function(c){return norm(c.innerText||c.textContent)});
+    if(cells.length<6) return;
+    var name=cells[0], accel=cells[3], vram=cells[4], price=cells[5];
+    if(!accel||/free/i.test(price)||/^-$/.test(accel)) return;
+    var gpus=findGpus(accel); if(!gpus.length) return;
+    var g=gpus[0]; var cnt=1; var cm=name.match(/^(\d+)\s*x\s+/i); if(cm) cnt=parseInt(cm[1],10);
+    var pm=price.match(/\$([0-9.]+)/); if(!pm) return;
+    var total=parseFloat(pm[1]);
+    var per=total/cnt;
+    var mem=num((vram||'').replace(/[^0-9.]/g,''));
+    add({gpu:g.name,gpu_count:cnt,price:per,currency:'USD',unit:'hour',billing:'on_demand',label:name+' / '+accel+' / '+vram,sku:slug(accel+'-'+name),memory_gb:mem||null,url:'https://huggingface.co/pricing'});
+  });
+}
+return finish();
+"###
+        })
+    } else if slug.eq("hyper-ai") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://hyper.ai/en/pricing",
+            script: r###"
+extractLeaf({maxLen:220, up:9, exclude:/\/month|Quota|Credits|Basic \$|Membership|Agent Credits/i, include:/\/h\b/i, unit:'hour', currency:'USD', billing:'on_demand', url:'https://hyper.ai/en/pricing'});
+return finish();
+"###
+        })
+    } else if slug.eq("impossible-cloud") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.impossiblecloud.com/pricing",
+            script: r###"
+// Impossible Cloud pricing page lists GPU clusters as "Quote / Custom / fixed term" with no public per-GPU rates.
+return finish();
+"###
+        })
+    } else if slug.eq("jarvislabs") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://jarvislabs.ai/pricing",
+            script: r###"
+var done={};
+qsa('[role="row"]').forEach(function(row){
+  var t=txt(row); if(!t||t.length>260) return;
+  if(/On-demand \/ hr/i.test(t)&&/Spot \/ hr/i.test(t)&&!/\$/.test(t)) return;
+  var gpus=findGpus(t); if(!gpus.length) return;
+  var cells=Array.from(row.children); if(cells.length<5) return;
+  var g=cells[0]?txt(cells[0]):t; var gg=findGpus(g); if(!gg.length) return;
+  var onCell=cells[cells.length-2], spCell=cells[cells.length-1];
+  var on=txt(onCell).match(/\$([0-9.]+)/), sp=txt(spCell).match(/\$([0-9.]+)/);
+  var gpu=gg[0].name; var mem=(t.match(/(\d+)\s*GB\s+VRAM/i)||[])[1];
+  var base=slug(gpu+'-'+(cells[1]?txt(cells[1]):''));
+  if(on&&on[1]) add({gpu:gpu,gpu_count:1,price:parseFloat(on[1]),currency:'USD',unit:'hour',billing:'on_demand',label:t.slice(0,200),sku:base+'-od',memory_gb:mem?parseFloat(mem):null,url:'https://jarvislabs.ai/pricing'});
+  if(sp&&sp[1]) add({gpu:gpu,gpu_count:1,price:parseFloat(sp[1]),currency:'USD',unit:'hour',billing:'spot',label:t.slice(0,200),sku:base+'-spot',memory_gb:mem?parseFloat(mem):null,url:'https://jarvislabs.ai/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("kordin") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://kordinlabs.io/pricing",
+            script: r###"
+var t=txt(document.body);
+var m=t.match(/By the hour\s*\$([0-9.]+)[\s\S]{0,160}?6 months\s*\$([0-9.]+)[\s\S]{0,160}?12 months\s*\$([0-9.]+)/i);
+if(m){
+  add({gpu:'H200',gpu_count:1,price:parseFloat(m[1]),currency:'USD',unit:'hour',billing:'on_demand',label:'H200 by the hour',sku:'h200-hourly',memory_gb:141,url:'https://kordinlabs.io/pricing'});
+  add({gpu:'H200',gpu_count:1,price:parseFloat(m[2]),currency:'USD',unit:'hour',billing:'reserved',label:'H200 6 months',sku:'h200-6m',memory_gb:141,url:'https://kordinlabs.io/pricing'});
+  add({gpu:'H200',gpu_count:1,price:parseFloat(m[3]),currency:'USD',unit:'hour',billing:'reserved',label:'H200 12 months',sku:'h200-12m',memory_gb:141,url:'https://kordinlabs.io/pricing'});
+}
+return finish();
+"###
+        })
+    } else if slug.eq("koyeb") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.koyeb.com/pricing",
+            script: r###"
+var wrap=qsa('div.divide-y.overflow-hidden.rounded-2xl').filter(function(el){return /RTX-4000-SFF-ADA/.test(txt(el));})[0];
+if(!wrap) return finish();
+Array.from(wrap.children).forEach(function(row){
+  var t=txt(row);
+  var nmEl=q('.row.items-center.gap-3',row); var raw=nmEl?txt(nmEl):'';
+  if(!raw) return;
+  var pm=t.match(/\$\s*([0-9.]+)\s*\/\s*hr/i); if(!pm) return;
+  var cnt=1; var cm=raw.match(/^(\d+)\s*x\s+(.*)$/i); if(cm){cnt=parseInt(cm[1],10); raw=cm[2];} else if(/^2x\s+/i.test(raw)){cnt=2;}
+  var gpu=raw.replace(/^2x\s+/i,'').trim();
+  if(/^RTX-A6000$/i.test(gpu)) gpu='RTX A6000';
+  else if(/^RTX-PRO-6000$/i.test(gpu)) gpu='RTX PRO 6000';
+  else if(/^RTX-4000-SFF-ADA$/i.test(gpu)) gpu='RTX 4000 SFF Ada';
+  else if(/^A100 SXM$/i.test(gpu)) gpu='A100 80GB SXM';
+  else if(/^A100$/i.test(gpu)) gpu='A100 80GB';
+  else if(/^H100$/i.test(gpu)) gpu='H100';
+  var gpus=findGpus(gpu); if(gpus.length && !/SXM|PRO/i.test(gpu)) gpu=gpus[0].name;
+  add({gpu:gpu,gpu_count:cnt,price:parseFloat(pm[1]),currency:'USD',unit:'hour',total:true,billing:'on_demand',label:raw+' ('+cnt+'x) $'+pm[1]+'/hr',sku:slug(raw)+'-'+cnt+'x',url:'https://www.koyeb.com/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("lambda-labs") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://lambda.com/pricing",
+            script: r###"
+qsa('table').forEach(function(tb, ti){
+  var hdrRow=tb.querySelector('tr'); if(!hdrRow) return;
+  var hdr=txt(hdrRow); if(!/PRICE\/GPU\/HR/i.test(hdr)) return;
+  var reserved=/DURATION/i.test(hdr)&&/GPU COUNT/i.test(hdr);
+  var trs=Array.from(tb.querySelectorAll('tr')).slice(1);
+  trs.forEach(function(tr,ri){
+    var cells=Array.from(tr.children).map(function(c){return norm(c.innerText||c.textContent)});
+    if(cells.length<4) return;
+    var rowT=cells.join(' | '); var gpus=findGpus(rowT); if(!gpus.length) return;
+    var pm=rowT.match(/\$([0-9.]+)/); if(!pm) return;
+    var g=gpus[0];
+    var gpuRaw=cells[0]; var countCell=(reserved&&cells[2])?cells[2]:'';
+    var mem=cells[1]?num(cells[1].replace(/[^0-9.]/g,'')):null;
+    var sku='t'+ti+'-r'+ri+'-'+slug(gpuRaw);
+    var label=rowT.slice(0,220);
+    add({gpu:gpuRaw,gpu_count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:reserved?'reserved':'on_demand',label:label,sku:sku,memory_gb:mem||null,url:'https://lambda.com/pricing'});
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("latitude-sh") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.latitude.sh/pricing",
+            script: r###"
+qsa('table').forEach(function(tb){
+  var hdrRow=tb.querySelector('tr'); if(!hdrRow) return;
+  var hdr=txt(hdrRow); if(!/GPU/i.test(hdr)||!/Starting At/i.test(hdr)) return;
+  var trs=Array.from(tb.querySelectorAll('tr')).slice(1);
+  trs.forEach(function(tr){
+    var cells=Array.from(tr.children).map(function(c){return norm(c.innerText||c.textContent)});
+    var rowT=cells.join(' | '); var gpus=findGpus(rowT); if(!gpus.length) return;
+    var pm=rowT.match(/\$([0-9.,]+)\s*\/\s*hr/i); if(!pm) return;
+    var g=gpus[0]; var cnt=g.count; var cm=rowT.match(/(\d+)\s*x\s+NVIDIA/i); if(cm) cnt=parseInt(cm[1],10);
+    if(cnt<1) cnt=1;
+    var plan=(rowT.match(/(?:Plan)?(g\d+\.[a-z0-9.]+)/i)||[])[1]||slug(rowT.slice(0,30));
+    add({gpu:g.name,gpu_count:cnt,price:parseFloat(pm[1].replace(/,/g,'')),currency:'USD',unit:'hour',total:true,billing:'on_demand',label:rowT.slice(0,220),sku:slug(plan),url:'https://www.latitude.sh/pricing'});
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("leaf-cloud") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://leaf.cloud/pricing",
+            script: r###"
+qsa('table').forEach(function(tb){
+  var rows=Array.from(tb.querySelectorAll('tr')); if(rows.length<3) return;
+  var hdr=Array.from(rows[0].children).map(function(c){return norm(c.innerText||c.textContent)});
+  if(!hdr.some(function(h){return /RTX 6000/i.test(h);})||!hdr.some(function(h){return /H100/i.test(h);})) return;
+  rows.slice(1).forEach(function(tr){
+    var cells=Array.from(tr.children).map(function(c){return norm(c.innerText||c.textContent)});
+    if(!cells.length||!/Leafcloud/i.test(cells[0])) return;
+    var region=cells[cells.length-1];
+    hdr.forEach(function(h,i){
+      if(i===0||i===hdr.length-1) return;
+      var v=cells[i]; if(!v||/unavailable/i.test(v)) return;
+      var pm=v.match(/€\s?([0-9.,]+)/); if(!pm) return;
+      var gpu=h;
+      if(/RTX 6000/i.test(h)) gpu='RTX PRO 6000 96GB';
+      else if(/H100/i.test(h)) gpu='H100 80GB';
+      else if(/A100/i.test(h)) gpu='A100 80GB';
+      else if(/A30/i.test(h)) gpu='A30 24GB';
+      add({gpu:gpu,gpu_count:1,price:parseFloat(pm[1].replace(',','.')),currency:'EUR',unit:'hour',billing:'on_demand',label:cells[0]+' '+h+' '+region,sku:slug(gpu+'-'+h),region:region,url:'https://leaf.cloud/pricing'});
+    });
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("lightning-ai") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://lightning.ai/pricing",
+            script: r###"
+var counts={1:1,2:2,3:4,4:8};
+qsa('ul.panel[data-panel-kind="gpu"]').forEach(function(panel){
+  var pn=parseInt(panel.getAttribute('data-panel')||'0',10);
+  var cnt=counts[pn]||1;
+  qsa('li',panel).forEach(function(li){
+    var nameEl=q('.name',li), specEl=q('.spec',li), priceEl=q('.price',li);
+    var gpu=nameEl?txt(nameEl):''; var spec=specEl?txt(specEl):''; var pt=priceEl?txt(priceEl):'';
+    if(!gpu) return;
+    var pm=pt.match(/\$\s*([0-9.]+)/); if(!pm) return;
+    var gm=gpu.match(/^(H100|H200|B200|B100|A100|L40S|L40|L4|T4|RTXP 6000|RTX PRO 6000|RTX 6000 Ada|A10G?|V100|A6000|A4000|A5000)/i);
+    if(!gm) return;
+    var g=gm[1];
+    if(/^RTXP 6000$/i.test(g)) g='RTX PRO 6000';
+    else if(/^A6000$/i.test(g)) g='RTX A6000';
+    else if(/^A5000$/i.test(g)) g='RTX A5000';
+    else if(/^A4000$/i.test(g)) g='RTX A4000';
+    else if(/^V100$/i.test(g)) g='V100';
+    var mem=(spec.match(/(\d+)\s*GB/i)||[])[1];
+    add({gpu:g,gpu_count:cnt,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:'on_demand',label:g+' '+spec+' ('+cnt+'x GPU) $'+pm[1]+'/hr',sku:slug(g)+'-'+cnt+'x'+(mem?'-'+mem+'gb':''),memory_gb:mem?parseFloat(mem):null,url:'https://lightning.ai/pricing'});
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("massed-compute") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://vm.massedcompute.com/pricing",
+            script: r###"
+qsa('table').forEach(function(tb){
+  var card=tb.parentElement&&tb.parentElement.parentElement; if(!card) return;
+  var header=card.children&&card.children[0]?txt(card.children[0]):'';
+  if(!header) return;
+  var gpus=findGpus(header); if(!gpus.length) return;
+  var g=gpus[0];
+  qsa('tr',tb).slice(1).forEach(function(tr){
+    var cells=rowCells(tr); if(cells.length<5) return;
+    var qtyM=cells[0].match(/(\d+)/); var cnt=qtyM?parseInt(qtyM[1],10):1;
+    var priceCell=cells[4]||''; var pm=priceCell.match(/\$\s*([0-9.]+)/); if(!pm) return;
+    add({gpu:g.name,gpu_count:cnt,price:parseFloat(pm[1]),currency:'USD',unit:'hour',total:true,billing:'on_demand',label:header+' '+cnt+'x ('+cells[1]+' vCPU, '+cells[2]+' RAM, '+cells[3]+' storage) $'+pm[1]+'/hr',sku:slug(header)+'-'+cnt+'x',memory_gb:null,url:'https://vm.massedcompute.com/pricing'});
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("mithril") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://mithril.ai/pricing",
+            script: r###"
+qsa('div').forEach(function(row){
+  if(row.children.length!==6) return;
+  var c=Array.from(row.children).map(txt);
+  if(!/^H100|^H200/i.test(c[0])) return;
+  if(!/^\$[0-9]/.test(c[5])) return;
+  var pm=c[5].match(/\$([0-9.]+)/); if(!pm) return;
+  var cnt=parseInt(c[1],10)||1;
+  var gpus=findGpus(c[0]); var gpu=gpus.length?gpus[0].name:c[0];
+  add({gpu:gpu,gpu_count:cnt,price:parseFloat(pm[1]),currency:'USD',unit:'hour',total:true,billing:'spot',label:c[0]+' '+cnt+' GPU / '+c[2]+' vCPU / '+c[3]+' RAM / '+c[4]+' (spot 7-day avg)',sku:slug(c[0])+'-'+cnt+'x-'+slug(c[4]),url:'https://mithril.ai/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("neoxis") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://neoxis.ai/pricing/",
+            script: r###"
+var t=txt(document.body);
+var m=t.match(/from\s+([0-9.]+)\s*€\s*\(\s*\$([0-9.]+)\s*\)\s*per\s*GPU-hour/i);
+if(m){ add({gpu:'RTX PRO 6000 Blackwell',gpu_count:8,price:parseFloat(m[2]),currency:'USD',unit:'hour',billing:'reserved',label:'8x RTX PRO 6000 Blackwell server (from price)',sku:'rtx-pro-6000-blackwell-8x',region:'Sofia',country:'BG',url:'https://neoxis.ai/pricing/'}); }
+return finish();
+"###
+        })
+    } else if slug.eq("oblivus") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://oblivus.com/pricing/",
+            script: r###"
+var done={};
+qsa('.modal').forEach(function(m){
+  var t=txt(m); if(!/On-Demand:\s*\$/.test(t)) return;
+  var titleEl=q('.modal-title',m); var title=titleEl?txt(titleEl):'';
+  if(!title||done[title]) return; done[title]=1;
+  var od=t.match(/On-Demand:\s*\$([0-9.]+)\s*\/hr/i);
+  var rv=t.match(/Reservations?:\s*\$([0-9.]+)\s*\/hr/i);
+  var st=t.match(/Available Stock\s*(\d+)/i); var stock=st?parseInt(st[1],10):null;
+  var mem=(title.match(/(\d+)\s*GB/i)||[])[1];
+  if(od&&od[1]) add({gpu:title,gpu_count:1,price:parseFloat(od[1]),currency:'USD',unit:'hour',billing:'on_demand',label:title+' On-Demand'+(stock!==null?(stock>0?' (stock '+stock+')':' (stock 0)'):''),sku:slug(title)+'-od',memory_gb:mem?parseFloat(mem):null,available:stock!==null?stock>0:null,stock:stock!==null?String(stock):'',url:'https://oblivus.com/pricing/'});
+  if(rv&&rv[1]) add({gpu:title,gpu_count:1,price:parseFloat(rv[1]),currency:'USD',unit:'hour',billing:'reserved',label:title+' Reservation'+(stock!==null?(stock>0?' (stock '+stock+')':' (stock 0)'):''),sku:slug(title)+'-reserved',memory_gb:mem?parseFloat(mem):null,available:stock!==null?stock>0:null,stock:stock!==null?String(stock):'',url:'https://oblivus.com/pricing/'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("orion-ai-factory") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://orionfactory.ai/",
+            script: r###"
+var seen={};
+qsa('script[type="application/ld+json"]').forEach(function(s){
+  var j; try{ j=JSON.parse(s.textContent||''); }catch(e){ return; }
+  function walk(o){
+    if(!o||typeof o!=='object') return;
+    if(Array.isArray(o)){ o.forEach(walk); return; }
+    if(o['@type']==='Product' && o.offers){
+      var name=o.name||''; var desc=o.description||''; var off=Array.isArray(o.offers)?o.offers[0]:o.offers;
+      if(!/^1x\s+NVIDIA\s+B200/i.test(desc)) return;
+      var price=off.price?parseFloat(off.price):null; if(!price) return;
+      var cur=off.priceCurrency||'EUR'; var unit=/hour/i.test(off.unitText||'')?'hour':'month';
+      var key=slug(name); if(seen[key]) return; seen[key]=1;
+      add({gpu:'B200',gpu_count:1,price:price,currency:cur,unit:unit,billing:'on_demand',label:name+' — '+desc.slice(0,160),sku:key,url:'https://orionfactory.ai/'});
+      return;
+    }
+    for(var k in o) walk(o[k]);
+  }
+  walk(j);
+});
+return finish();
+"###
+        })
+    } else if slug.eq("paperspace") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.paperspace.com/pricing",
+            script: r###"
+var done={};
+qsa('.instance-blocks-flex').forEach(function(block){
+  var nameEl=q('.instance-names, .instance-names-2',block); var name=nameEl?txt(nameEl):'';
+  if(!name) return;
+  var wraps=qsa('.instance-price-wrap',block);
+  wraps.forEach(function(w){
+    if(w.className.indexOf('hide')>=0) return;
+    var t=txt(w); var pm=t.match(/\$\s*([0-9.,]+)\s*(\*{0,2})\s*\/\s*(hour|month)/i); if(!pm) return;
+    var unit=pm[3].toLowerCase(); var price=num(pm[1]); if(!price) return;
+    var cnt=1; var cm=name.match(/\s+x\s*(\d+)$/i); if(cm) cnt=parseInt(cm[1],10);
+    var base=name.replace(/\s+x\s*\d+$/i,'').trim();
+    var gpu=base;
+    if(/^A100-80G$/i.test(base)) gpu='A100 80GB';
+    else if(/^A100$/i.test(base)) gpu='A100 80GB';
+    else if(/^(A4000|A5000|A6000)$/i.test(base)) gpu='RTX '+base.toUpperCase();
+    else if(/^RTX4000$/i.test(base)) gpu='RTX 4000';
+    else if(/^RTX5000$/i.test(base)) gpu='RTX 5000';
+    var key=name+'|'+unit+'|'+price; if(done[key]) return; done[key]=1;
+    add({gpu:gpu,gpu_count:cnt,price:price,currency:'USD',unit:unit,total:true,billing:unit==='month'?'reserved':'on_demand',label:name+' $'+pm[1]+'/'+unit+(pm[2]?' (footnoted)':''),sku:slug(name)+'-'+unit,url:'https://www.paperspace.com/pricing'});
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("replicate") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://replicate.com/pricing",
+            script: r###"
+var done={};
+qsa('table tr').forEach(function(tr){
+  var t=txt(tr); if(!/gpu-/i.test(t)) return;
+  var cells=rowCells(tr); var name=cells[0]||'';
+  if(/^CPU\b/i.test(name)) return;
+  var pm=t.match(/\$\s*([0-9.]+)\s*\/hr/i); if(!pm) return;
+  var cnt=1; var cm=name.match(/^(\d+)x\s+/i); if(cm) cnt=parseInt(cm[1],10);
+  var gpus=findGpus(name); if(!gpus.length) return;
+  var gpu=gpus[0].name; if(/A100/i.test(gpu)) gpu='A100 80GB'; else if(/H200/i.test(gpu)) gpu='H200';
+  var skuM=t.match(/gpu-[a-z0-9-]+/i); var sku=skuM?skuM[0]:slug(name);
+  if(done[sku]) return; done[sku]=1;
+  var mem=(name.match(/\((\d+)GB\)/i)||name.match(/(\d+)GB/i)||[])[1];
+  add({gpu:gpu,gpu_count:cnt,price:parseFloat(pm[1]),currency:'USD',unit:'hour',total:true,billing:'on_demand',label:name+' ('+sku+') $'+pm[1]+'/hr',sku:sku,memory_gb:mem?parseFloat(mem):null,available:false,stock:'committed spend only',url:'https://replicate.com/pricing'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("seeweb") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.seeweb.it/en/products/cloud-server-gpu",
+            script: r###"
+qsa('.cardType').forEach(function(card){
+  var t=txt(card);
+  var title='';
+  var leaves=qsa('*',card);
+  for(var i=0;i<leaves.length;i++){
+    var el=leaves[i];
+    if(el.children.length===0 && /^(NVIDIA|AMD|QUADRO)/i.test(txt(el))){ title=txt(el); break; }
+  }
+  if(!title) return;
+  var gpus=findGpus(title); var gpu=gpus.length?gpus[0].name:title;
+  var mem=(t.match(/(\d+)\s*GB GPU RAM/i)||[])[1];
+  var hr=t.match(/Hourly Cost\s*([0-9.,]+)\s*€/i);
+  if(hr&&hr[1]) add({gpu:gpu,gpu_count:1,price:num(hr[1]),currency:'EUR',unit:'hour',billing:'on_demand',label:title+' on-demand hourly €'+hr[1]+'/hr',sku:slug(title)+'-hourly',memory_gb:mem?parseFloat(mem):null,url:'https://www.seeweb.it/en/products/cloud-server-gpu'});
+  var re=/(\d+)\s*mths:\s*([0-9.,]+)\s*€\/hr/gi,m;
+  while((m=re.exec(t))!==null){
+    add({gpu:gpu,gpu_count:1,price:num(m[2]),currency:'EUR',unit:'hour',billing:'reserved',label:title+' '+m[1]+'-month reserved €'+m[2]+'/hr',sku:slug(title)+'-'+m[1]+'m',memory_gb:mem?parseFloat(mem):null,url:'https://www.seeweb.it/en/products/cloud-server-gpu'});
+  }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("sesterce") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://cloud.sesterce.com/compute",
+            script: r###"
+var seen={};
+qsa('div.flex.items-center.justify-between.gap-4.w-full').forEach(function(r){
+  var t=txt(r); var m=t.match(/^(B300|H200|GH200|A100_80G|H100|L40S|L40|A4000|A40|A6000|A100|RTX5090|RTX4090|A10)\s*([0-9]+\.[0-9]+)\$\/h$/); if(!m) return;
+  var raw=m[1], price=num(m[2]); if(!price) return;
+  if(/^CPU$/i.test(raw)) return;
+  if(seen[raw]) return; seen[raw]=1;
+  var gpu=raw, mem=null;
+  if(raw==='A100_80G'){ gpu='A100 80GB'; mem=80; }
+  else if(raw==='A100'){ gpu='A100 40GB'; mem=40; }
+  else if(raw==='A4000'){ gpu='RTX A4000'; mem=16; }
+  else if(raw==='A6000'){ gpu='RTX A6000'; mem=48; }
+  else if(raw==='RTX5090'){ gpu='RTX 5090'; mem=32; }
+  else if(raw==='RTX4090'){ gpu='RTX 4090'; mem=24; }
+  else if(raw==='A10'){ gpu='A10 24GB'; mem=24; }
+  else if(raw==='A40'){ gpu='A40'; mem=48; }
+  else if(raw==='GH200'){ gpu='GH200'; mem=96; }
+  else if(raw==='B300'){ gpu='B300'; mem=288; }
+  else if(raw==='H200'){ gpu='H200'; mem=141; }
+  else if(raw==='H100'){ gpu='H100'; mem=80; }
+  else if(raw==='L40'){ gpu='L40'; mem=48; }
+  else if(raw==='L40S'){ gpu='L40S'; mem=48; }
+  add({gpu:gpu,gpu_count:1,price:price,currency:'USD',unit:'hour',billing:'on_demand',label:raw+' $'+m[2]+'/hr',sku:slug(raw)+'-hourly',memory_gb:mem,url:'https://cloud.sesterce.com/compute'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("stn-inc") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://www.stninc.com/pricing",
+            script: r###"
+qsa('.pr-tr').forEach(function(row){
+  var t=txt(row);
+  if(/^GPU Model/i.test(t)) return;
+  var modelEl=q('.pr-model',row); var model=modelEl?txt(modelEl):'';
+  if(!model) return;
+  var gpus=findGpus(model); if(!gpus.length) return;
+  var gpu=gpus[0].name;
+  qsa('.pr-pc',row).forEach(function(cell){
+    var ct=txt(cell); var pm=ct.match(/\$([0-9.]+)/); if(!pm) return;
+    var dl=cell.getAttribute('data-l')||''; var ym=dl.match(/(\d+)\s*Year/i); if(!ym) return;
+    var years=parseInt(ym[1],10);
+    add({gpu:gpu,gpu_count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:'reserved',label:gpu+' '+years+'-year reserved $'+pm[1]+'/GPU/hr'+((/indicative/i.test(ct))?' (indicative)':''),sku:slug(gpu)+'-'+years+'y',url:'https://www.stninc.com/pricing'});
+  });
+});
+return finish();
+"###
+        })
+    } else if slug.eq("together-ai") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://together.ai/pricing",
+            script: r###"
+qsa('table.pricing_table').forEach(function(tb){
+  var all=txt(tb);
+  if(/All prices per gpu per hour/i.test(all) && /On-demand/i.test(all) && /Reserved/i.test(all) && !/Preemptible/i.test(all)){
+    qsa('tr',tb).slice(1).forEach(function(tr){
+      var cells=rowCells(tr); if(cells.length<2) return;
+      var gpus=findGpus(cells[0]); if(!gpus.length) return;
+      var gpu=gpus[0].name;
+      var pm=cells[1].match(/\$([0-9.]+)/); if(!pm) return;
+      add({gpu:gpu,gpu_count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:'on_demand',label:'Dedicated inference '+gpu+' $'+pm[1]+'/GPU/hr',sku:'dedicated-'+slug(gpu),url:'https://www.together.ai/pricing'});
+    });
+  }
+  if(/Preemptible/i.test(all) && /ON-Demand/i.test(all) && /Reserved/i.test(all)){
+    qsa('tr',tb).slice(2).forEach(function(tr){
+      var cells=rowCells(tr); if(cells.length<3) return;
+      var gpus=findGpus(cells[0]); if(!gpus.length) return;
+      var gpu=gpus[0].name;
+      var roles=['spot','on_demand','reserved','reserved','reserved'];
+      var suffix=['preemptible','on-demand','reserved-3-30d','reserved-31-90d','reserved-91d'];
+      for(var i=1;i<cells.length && i<=5;i++){
+        var pm=cells[i].match(/\$([0-9.]+)/); if(!pm) continue;
+        var role=roles[i-1]||'reserved';
+        add({gpu:gpu,gpu_count:1,price:parseFloat(pm[1]),currency:'USD',unit:'hour',billing:role,label:'GPU cluster '+gpu+' '+suffix[i-1]+' $'+pm[1]+'/GPU/hr '+cells[i].replace(/\$[0-9.]+/,'').trim(),sku:'cluster-'+slug(gpu)+'-'+suffix[i-1],url:'https://www.together.ai/pricing'});
+      }
+    });
+  }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("upcloud") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://upcloud.com/pricing/",
+            script: r###"
+qsa('tr').forEach(function(tr){
+  var cells=rowCells(tr); if(cells.length<5) return;
+  if(!/^\d+\s*x\s+/i.test(cells[0])) return;
+  var cntM=cells[0].match(/^(\d+)\s*x\s+/i); var cnt=parseInt(cntM[1],10)||1;
+  var gpus=findGpus(cells[0]); if(!gpus.length) return; var gpu=gpus[0].name;
+  var specs=cells[1]+' / '+cells[2];
+  var sp=cells[3].match(/€\s*([0-9.,]+)/); var od=cells[4].match(/€\s*([0-9.,]+)/);
+  if(sp&&sp[1]) add({gpu:gpu,gpu_count:cnt,price:num(sp[1]),currency:'EUR',unit:'hour',total:true,billing:'spot',label:gpu+' '+cnt+'x '+specs+' spot €'+sp[1]+'/h',sku:slug(gpu)+'-'+cnt+'x-spot',url:'https://upcloud.com/pricing/'});
+  if(od&&od[1]) add({gpu:gpu,gpu_count:cnt,price:num(od[1]),currency:'EUR',unit:'hour',total:true,billing:'on_demand',label:gpu+' '+cnt+'x '+specs+' on-demand €'+od[1]+'/h',sku:slug(gpu)+'-'+cnt+'x-od',url:'https://upcloud.com/pricing/'});
+});
+return finish();
+"###
+        })
+    } else if slug.eq("yotta-shakti-cloud") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://shakticloud.ai/pricing/",
+            script: r###"
+qsa('table').forEach(function(tb){
+  var head=txt(tb.querySelector('tr')||tb);
+  var rows=qsa('tr',tb).slice(1);
+  if(/Workstation Name/i.test(head)){
+    rows.forEach(function(tr){
+      var cells=rowCells(tr); if(cells.length<3) return;
+      var name=cells[0], desc=cells[1], priceTxt=cells[2];
+      if(/slice of/i.test(desc)) return;
+      var pm=priceTxt.match(/₹\s*([0-9.,]+(?:\.[0-9]+)?)/); if(!pm) return;
+      var gpus=findGpus(desc); if(!gpus.length) return;
+      var cm=desc.match(/(\d+)x\s+Nvidia/i); var cnt=cm?parseInt(cm[1],10):1;
+      add({gpu:gpus[0].name,gpu_count:cnt,price:num(pm[1].replace(/,/g,'')),currency:'INR',unit:'month',total:true,billing:'reserved',label:name+' — '+desc.slice(0,150),sku:slug(name),url:'https://shakticloud.ai/pricing/'});
+    });
+  } else if(/Product Name/i.test(head)){
+    rows.forEach(function(tr){
+      var cells=rowCells(tr); if(cells.length<3) return;
+      var name=cells[0], desc=cells[1], priceTxt=cells[2];
+      var pm=priceTxt.match(/₹\s*([0-9.,]+(?:\.[0-9]+)?)/); if(!pm) return;
+      var gpus=findGpus(desc); if(!gpus.length) return;
+      var cm=desc.match(/(\d+)x\s+(?:Nvidia|NVIDIA)/i); var cnt=cm?parseInt(cm[1],10):1;
+      var isDed=/Dedicated/i.test(name); var isOD=/On\s*Demand/i.test(name);
+      if(!isDed && !isOD) return;
+      var price=num(pm[1].replace(/,/g,''));
+      if(isDed) add({gpu:gpus[0].name,gpu_count:cnt,price:price,currency:'INR',unit:'month',total:true,billing:'reserved',label:name+' — '+desc.slice(0,140),sku:slug(name.slice(0,45)),url:'https://shakticloud.ai/pricing/'});
+      else add({gpu:gpus[0].name,gpu_count:cnt,price:price,currency:'INR',unit:'hour',total:true,billing:'on_demand',label:name+' — '+desc.slice(0,140),sku:slug(name.slice(0,45)),url:'https://shakticloud.ai/pricing/'});
+    });
+  } else if(/GPU Type/i.test(head)){
+    rows.forEach(function(tr){
+      var cells=rowCells(tr); if(cells.length<6) return;
+      var name=cells[0], priceTxt=cells[cells.length-1];
+      var pm=priceTxt.match(/₹\s*([0-9.,]+(?:\.[0-9]+)?)/); if(!pm) return;
+      var gpus=findGpus(name); if(!gpus.length) return;
+      var cm=name.match(/^(\d+)\s*x\s+/i); var cnt=cm?parseInt(cm[1],10):1;
+      add({gpu:gpus[0].name,gpu_count:cnt,price:num(pm[1].replace(/,/g,'')),currency:'INR',unit:'hour',total:false,billing:'on_demand',label:'Bare metal '+name+' (per GPU/hour)',sku:'baremetal-'+slug(name),url:'https://shakticloud.ai/pricing/'});
+    });
+  } else if(/Cluster Configuration/i.test(head)){
+    rows.forEach(function(tr){
+      var cells=rowCells(tr); if(cells.length<2) return;
+      var name=cells[0], priceTxt=cells[cells.length-1];
+      var pm=priceTxt.match(/₹\s*([0-9.,]+(?:\.[0-9]+)?)/); if(!pm) return;
+      var gpus=findGpus(name); if(!gpus.length) return;
+      var cm=name.match(/(\d+)\s*x\s+/i); var cnt=cm?parseInt(cm[1],10):1;
+      add({gpu:gpus[0].name,gpu_count:cnt,price:num(pm[1].replace(/,/g,'')),currency:'INR',unit:'hour',total:false,billing:'reserved',label:'SLURM cluster '+name+' (per GPU/hour)',sku:'slurm-'+slug(name.slice(0,45)),url:'https://shakticloud.ai/pricing/'});
+    });
+  }
+});
+return finish();
+"###
+        })
+    } else if slug.eq("zettabyte") {
+        return Option<HtmlPageSpec>.Some(HtmlPageSpec {
+            url: "https://zettabyte.com/zcloud/pricing",
+            script: r###"
+var t=txt(document.body);
+var vals=[]; var re=/US\$([0-9.]+)\s*\/GPU\s*-?\s*hr/gi, m;
+while((m=re.exec(t))!==null){ var v=parseFloat(m[1]); if(v>0 && vals.indexOf(v)<0) vals.push(v); }
+// first price on-demand, second reserved from page copy
+if(vals.length){ add({gpu:'H100',gpu_count:1,price:vals[0],currency:'USD',unit:'hour',billing:'on_demand',label:'NVIDIA H100 on-demand',sku:'h100-on-demand',url:'https://zettabyte.com/zcloud/pricing'}); }
+if(vals.length>1){ add({gpu:'H100',gpu_count:1,price:vals[1],currency:'USD',unit:'hour',billing:'reserved',label:'NVIDIA H100 reserved terms',sku:'h100-reserved',url:'https://zettabyte.com/zcloud/pricing'}); }
+return finish();
+"###
+        })
+    }
+    Option<HtmlPageSpec>.None
+}

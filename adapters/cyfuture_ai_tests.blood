@@ -1,0 +1,34 @@
+namespace gpuvista.adapters
+
+test "cyfuture parses NVIDIA and AMD INR plans" {
+    let raw = std.json.Value.parse(r#"[{"gid":101,"model_name":"NVIDIA A100 80GB","cyf_hr":180,"compute_memory_gb":80,"instance_memory":64,"network_bandwidth_gbps":10,"vcpu":12,"instance_name":"a100-node"},{"gid":"202","model_name":"AMD 8x MI300X","cyf_hr":800,"compute_memory_gb":1536,"instance_memory":1024,"vcpu":64},{"gid":303,"model_name":"Gaudi 2","cyf_hr":10,"compute_memory_gb":96},{"gid":404,"model_name":"NVIDIA B50","cyf_hr":5}]"#)?
+    let ctx = FetchCtx.new("Cyfuture AI", "cyfuture_ai", "", "")
+    let offers = cyfuture_ai_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "cyfuture_ai:101"
+    assert offers[0].gpu_model_key == .Some("a100-80gb")
+    assert offers[0].gpu_count == 1
+    assert offers[0].currency == "INR"
+    assert offers[0].per_gpu_usd_h == .None
+    assert offers[0].total_usd_h == .None
+    assert offers[0].vcpus == .Some(12u64)
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 64.0
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 80.0
+    let .Some(tv0) = offers[0].total_vram_gb else { return }
+    assert tv0 == 80.0
+    let .Some(net0) = offers[0].network_bandwidth_gbps else { return }
+    assert net0 == 10.0
+    assert offers[0].config_label == "NVIDIA A100 80GB"
+    assert offers[0].availability_known == false
+    assert offers[1].sku == "cyfuture_ai:202"
+    assert offers[1].gpu_model_key == .Some("mi300x-192gb")
+    assert offers[1].gpu_count == 8
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    assert mem1 == 192.0
+    let .Some(tv1) = offers[1].total_vram_gb else { return }
+    assert tv1 == 1536.0
+    assert offers[1].vcpus == .Some(64u64)
+    assert offers[1].raw_json.len() > 10
+}

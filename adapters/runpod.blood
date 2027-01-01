@@ -1,0 +1,135 @@
+/// RunPod GPU types from the GraphQL API.
+/// Auth: api_key query parameter (no Authorization header). GraphQL requires POST.
+namespace gpuvista.adapters
+
+pub const RUNPOD_URL: str = "https://api.runpod.io/graphql"
+
+priv const RUNPOD_QUERY: str = "query { gpuTypes { id displayName memoryInGb lowestPrice(input: {gpuCount: 1}) { uninterruptablePrice minimumBidPrice } } }"
+
+priv fn runpod_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match json_f64(v, key) {
+        .Some(x) => finite(x),
+        .None => match json_text(v, key) {
+            .Some(t) => {
+                let s = std.text.trim(t)
+                if s.len() == 0 { return Option<f64>.None }
+                let f: f64 = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+                finite(f)
+            }
+            .None => Option<f64>.None,
+        },
+    }
+}
+
+priv fn runpod_nested_f64(v: std.json.Value, obj_key: str, key: str) -> Option<f64> {
+    match v.get_view(obj_key) {
+        .Some(inner) => runpod_f64(inner, key),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn runpod_vram_for(key: Option<str>) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    for spec in gpuvista.domain.all_gpu_specs() {
+        if spec.key == k {
+            return .Some(spec.memory_per_gpu_gb.to_f64())
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn runpod_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("data") {
+        .Some(payload) => {
+            match payload.get_view("gpuTypes") {
+                .Some(types) => {
+                    if types.is_array() {
+                        for i in 0..types.len() {
+                            if types.at_view(i) is .Some(item) {
+                                if !item.is_object() { continue }
+                                let id_text = json_text(item, "id") ?? ""
+                                let dn_text = json_text(item, "displayName") ?? ""
+                                let label = if dn_text.len() > 0 { dn_text } else { id_text.clone() }
+                                let sku = if id_text.len() > 0 {
+                                    id_text
+                                } else if label.len() > 0 {
+                                    label.clone()
+                                } else {
+                                    "row-${i}"
+                                }
+                                let gkey = gpuvista.domain.gpu_key_for(label)
+                                let price = runpod_nested_f64(item, "lowestPrice", "uninterruptablePrice")
+                                let per_gpu = clean_price(price)
+                                let vram = runpod_f64(item, "memoryInGb")
+                                let mem: Option<f64> = match vram {
+                                    .Some(v) => if v > 0.0 { .Some(v) } else { runpod_vram_for(gkey.clone()) },
+                                    .None => runpod_vram_for(gkey.clone()),
+                                }
+
+                                let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, label)
+                                o.gpu_model_key = gkey
+                                o.gpu_count = 1
+                                o.per_gpu_usd_h = per_gpu
+                                o.total_usd_h = per_gpu
+                                o.currency = "USD"
+                                o.memory_per_gpu_gb = mem
+                                o.total_vram_gb = mem
+                                o.available_bool = .None
+                                o.availability_known = false
+                                o.source = "api:${ctx.slug}"
+                                set_raw(mut o, item)
+                                offers.push(move o)
+                            }
+                        }
+                    }
+                },
+                .None => ()
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+priv fn runpod_post_json(url: str, body: str) -> std.json.Value needs { http.Client } fails { AdapterError } {
+    let req = http.ClientRequest.post(url)
+    req = req.with_header("User-Agent", "GPUVista/1.0 (+https://gpuvista.com)") catch {
+        _ => fail .Invalid { message: "invalid user-agent header" },
+    }
+    req = req.with_header("Accept", "application/json") catch {
+        _ => fail .Invalid { message: "invalid accept header" },
+    }
+    req = req.with_header("Content-Type", "application/json") catch {
+        _ => fail .Invalid { message: "invalid content-type header" },
+    }
+    req = req.with_max_response_bytes(HTTP_MAX_RESPONSE_BYTES)
+    req = req.with_timeout(http_timeout())
+    req = req.with_json_body(body)
+    let resp = http.Client.execute(req) catch {
+        _ => fail .Http { message: "request failed" },
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        let ra: Option<u64> = match resp.headers.get("Retry-After") {
+            .Some(v) => retry_after_value(v),
+            .None => Option<u64>.None,
+        }
+        fail .Status { status: resp.status.to_u64(), retry_after: ra }
+    }
+    let v = resp.json<std.json.Value>() catch {
+        _ => fail .Parse { message: "invalid JSON response" },
+    }
+    v
+}
+
+pub fn runpod_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    if ctx.api_key.len() == 0 {
+        fail .MissingKey { env: "RUNPOD_API_KEY" }
+    }
+    let key_enc = ""
+    std.url.encode_component(mut key_enc, ctx.api_key)
+    let url = "${RUNPOD_URL}?api_key=${key_enc}"
+    let body = "{\"query\":\"${RUNPOD_QUERY}\"}"
+    let raw = runpod_post_json(url, body)?
+    runpod_parse(raw, ctx)
+}

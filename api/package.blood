@@ -1,0 +1,17 @@
+/// GPUVista read-only /v1 REST API.
+Package {
+    name: "gpuvista.api"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Db]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Db]
+    test_deps: [
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "crypto", source: .Blood, caps: [] }
+    ]
+    deps: [
+        Dep { name: "gpuvista.domain", caps: [] }
+        Dep { name: "gpuvista.store", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

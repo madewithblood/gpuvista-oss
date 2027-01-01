@@ -1,0 +1,35 @@
+namespace gpuvista.store
+
+/// Ensure the 87 fresh providers exist and stay in sync with domain metadata.
+pub fn seed_providers() -> i64 needs { sql.Db } fails { sql.Error } {
+    let ps = gpuvista.domain.all_providers()
+    let n: i64 = 0
+    for p in ps {
+        let cadence: str = if p.hot { "hot" } else { "catalog" }
+        let _ = sql.exec(
+            "INSERT INTO providers(name, slug, website_url, country_code, provider_type, tier, api_kind, api_env, extra_env, hot, cadence) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET slug=excluded.slug, website_url=excluded.website_url, country_code=excluded.country_code, provider_type=excluded.provider_type, tier=excluded.tier, api_kind=excluded.api_kind, api_env=excluded.api_env, extra_env=excluded.extra_env, hot=excluded.hot, cadence=excluded.cadence",
+            [sql.text(p.name), sql.text(p.slug), sql.text(p.website_url), sql.text(p.country_code), sql.text(p.provider_type), sql.text(p.tier), sql.text(p.api_kind), sql.text(p.api_env), sql.text(p.extra_env), sql.bool(p.hot), sql.text(cadence)],
+        )?
+        n += 1
+    }
+    n
+}
+
+/// Ensure the fresh GPU model catalog exists.
+pub fn seed_gpu_models() -> i64 needs { sql.Db } fails { sql.Error } {
+    let gs = gpuvista.domain.all_gpu_specs()
+    let n: i64 = 0
+    for g in gs {
+        let _ = sql.exec(
+            "INSERT INTO gpu_models(model_key, vendor, marketing_name, architecture, release_year, memory_per_gpu_gb, memory_type, memory_bandwidth_gbs, tdp_watts, form_factor, gpu_class, use_cases, summary) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(model_key) DO UPDATE SET vendor=excluded.vendor, marketing_name=excluded.marketing_name, architecture=excluded.architecture, release_year=excluded.release_year, memory_per_gpu_gb=excluded.memory_per_gpu_gb, memory_type=excluded.memory_type, memory_bandwidth_gbs=excluded.memory_bandwidth_gbs, tdp_watts=excluded.tdp_watts, form_factor=excluded.form_factor, gpu_class=excluded.gpu_class, use_cases=excluded.use_cases, summary=excluded.summary",
+            [sql.text(g.key), sql.text(g.vendor), sql.text(g.marketing_name), sql.text(g.architecture), sql.int(g.release_year.to_i64()), sql.int(g.memory_per_gpu_gb.to_i64()), sql.text(g.memory_type), sql.int(g.memory_bandwidth_gbs.to_i64()), sql.int(g.tdp_watts.to_i64()), sql.text(g.form_factor), sql.text(g.gpu_class), sql.text(g.use_cases), sql.text(g.summary)],
+        )?
+        n += 1
+    }
+    n
+}
+
+/// Seed all fresh catalogs. Idempotent.
+pub fn seed_all() -> i64 needs { sql.Db } fails { sql.Error } {
+    seed_providers()? + seed_gpu_models()?
+}

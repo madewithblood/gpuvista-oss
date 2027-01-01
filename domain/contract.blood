@@ -1,0 +1,141 @@
+namespace gpuvista.domain
+
+/// Billing basis of an offer.
+@derive(Copy, Eq, Show)
+pub enum Billing {
+    OnDemand
+    Spot
+    Reserved
+    Custom
+}
+
+pub fn Billing.as_db(b: Billing) -> str {
+    match b {
+        .OnDemand => "on_demand",
+        .Spot => "spot",
+        .Reserved => "reserved",
+        .Custom => "custom",
+    }
+}
+
+pub fn Billing.from_db(s: str) -> Billing {
+    if s.eq("spot") { .Spot }
+    else if s.eq("reserved") { .Reserved }
+    else if s.eq("custom") { .Custom }
+    else { .OnDemand }
+}
+
+/// Broad category of a GPU model.
+@derive(Copy, Eq, Show)
+pub enum GpuClass {
+    Datacenter
+    Workstation
+    Consumer
+    Other
+}
+
+pub fn GpuClass.as_db(c: GpuClass) -> str {
+    match c {
+        .Datacenter => "datacenter",
+        .Workstation => "workstation",
+        .Consumer => "consumer",
+        .Other => "other",
+    }
+}
+
+/// Canonical offer contract produced by every provider adapter.
+///
+/// Unknown values stay `None`; no adapter may invent a price or a spec.
+pub struct Offer {
+    pub provider: str
+    pub provider_slug: str
+    pub sku: str
+    pub gpu_model_key: Option<str>
+    pub config_label: str
+    pub gpu_count: u64
+    pub per_gpu_usd_h: Option<f64>
+    pub total_usd_h: Option<f64>
+    pub currency: str
+    pub fx_rate: f64
+    pub billing: Billing
+    pub vcpus: Option<u64>
+    pub cpu_model: Option<str>
+    pub ram_gb: Option<f64>
+    pub total_vram_gb: Option<f64>
+    pub memory_per_gpu_gb: Option<f64>
+    pub storage_gb: Option<f64>
+    pub storage_type: Option<str>
+    pub storage_cost_usd_month: Option<f64>
+    pub network_bandwidth_gbps: Option<f64>
+    pub interconnect_bandwidth_gbps: Option<f64>
+    pub ingress_cost_usd_gb: Option<f64>
+    pub egress_cost_usd_gb: Option<f64>
+    pub free_egress_gb: Option<f64>
+    pub datacenter_code: Option<str>
+    pub region_label: Option<str>
+    pub country_code: Option<str>
+    pub available_bool: Option<bool>
+    pub availability_known: bool
+    pub stock_label: Option<str>
+    pub capacity_available: Option<u64>
+    pub offer_url: Option<str>
+    pub source: str
+    pub extras_json: str
+    pub raw_json: str
+}
+
+/// Start an offer with honest defaults (unknown values are `None`).
+pub fn Offer.new(provider: str, provider_slug: str, sku: str, config_label: str) -> Offer {
+    Offer {
+        provider: provider.clone(),
+        provider_slug: provider_slug.clone(),
+        sku: sku.clone(),
+        gpu_model_key: .None,
+        config_label: config_label.clone(),
+        gpu_count: 1,
+        per_gpu_usd_h: .None,
+        total_usd_h: .None,
+        currency: "USD",
+        fx_rate: 1.0,
+        billing: .OnDemand,
+        vcpus: .None,
+        cpu_model: .None,
+        ram_gb: .None,
+        total_vram_gb: .None,
+        memory_per_gpu_gb: .None,
+        storage_gb: .None,
+        storage_type: .None,
+        storage_cost_usd_month: .None,
+        network_bandwidth_gbps: .None,
+        interconnect_bandwidth_gbps: .None,
+        ingress_cost_usd_gb: .None,
+        egress_cost_usd_gb: .None,
+        free_egress_gb: .None,
+        datacenter_code: .None,
+        region_label: .None,
+        country_code: .None,
+        available_bool: .None,
+        availability_known: false,
+        stock_label: .None,
+        capacity_available: .None,
+        offer_url: .None,
+        source: "api",
+        extras_json: "{}",
+        raw_json: "{}",
+    }
+}
+
+/// Round a USD amount to six decimal places without changing unknown values.
+pub fn round_usd(v: f64) -> f64 {
+    let scaled = v * 1_000_000.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t = r.to_i64()
+    let t2: i64 = t
+    let out: f64 = t2.to_f64()
+    out / 1_000_000.0
+}
+
+/// Whether an offer carries a usable price for aggregate calculations.
+pub fn Offer.is_priced(o: Offer) -> bool {
+    o.per_gpu_usd_h is .Some(v) && v > 0.0
+}

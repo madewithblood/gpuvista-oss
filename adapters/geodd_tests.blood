@@ -1,0 +1,31 @@
+namespace gpuvista.adapters
+
+test "geodd parses whole-instance cents into per-gpu hourly prices" {
+    let raw = std.json.Value.parse(r#"{"_id":"x","data":[{"gpu":"gpu_1x_DGX_A100","billing":"ondemand","price_cents_per_hour":149},{"gpu":"gpu_8x_H100_SXM5","billing":"ondemand","price_cents_per_hour":2500},{"gpu":"gpu_8x_b300","billing":"ondemand","price_cents_per_hour":4480},{"gpu":"gpu_1x_unknown","billing":"ondemand","price_cents_per_hour":100}]}"#)?
+    let ctx = FetchCtx.new("Geodd", "geodd", "", "")
+    let offers = geodd_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "geodd:gpu-1x-dgx-a100:on_demand"
+    assert offers[0].gpu_model_key == .Some("a100-80gb")
+    assert offers[0].gpu_count == 1
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 1.49
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 1.49
+    assert offers[0].availability_known == false
+
+    assert offers[1].gpu_model_key == .Some("h100-80gb")
+    assert offers[1].gpu_count == 8
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 3.125
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    assert t1 == 25.0
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 640.0
+
+    assert offers[2].gpu_model_key == .Some("b300-288gb")
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 5.6
+    assert offers[0].source == "api:geodd"
+    assert offers[0].raw_json.len() > 10
+}

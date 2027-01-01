@@ -1,0 +1,39 @@
+namespace gpuvista.adapters
+
+test "obsidian peaks parses live boxes and dedicated offers" {
+    let boxes_raw = std.json.Value.parse(r#"{"schema":1,"currency":"SEK","usd_sek":10.5997,"on_demand":{"boxes":[{"name":"obsidian-0","title":"RTX 5090 · 64 GB RAM","status":"rented","gpus":1,"gpu_hour_sek":7.06,"gpu_hour_usd":0.6653},{"name":"obsidian-8","title":"RTX 5090 · 96 GB RAM","status":"available","gpus":1,"gpu_hour_sek":6.59,"gpu_hour_usd":0.6213}]}}"#)?
+    let ctx = FetchCtx.new("Obsidian Peaks", "obsidian_peaks", "", "")
+    let boxes = obsidian_offers_parse(boxes_raw, ctx)
+    assert boxes.len() == 2
+    assert boxes[0].sku == "obsidian_peaks:box:obsidian-0"
+    assert boxes[0].gpu_model_key == .Some("rtx-5090-32gb")
+    let .Some(p0) = boxes[0].per_gpu_usd_h else { return }
+    assert p0 == 0.6653
+    let .Some(ram0) = boxes[0].ram_gb else { return }
+    assert ram0 == 64.0
+    let .Some(v0) = boxes[0].memory_per_gpu_gb else { return }
+    assert v0 == 32.0
+    assert boxes[0].available_bool == .Some(false)
+    assert boxes[0].availability_known == true
+    assert boxes[0].stock_label == .Some("rented")
+    assert boxes[0].country_code == .Some("SE")
+    assert boxes[1].available_bool == .Some(true)
+    assert boxes[1].stock_label == .Some("available")
+
+    let pricing_raw = std.json.Value.parse(r#"{"offers":[{"product":"dedicated","gpu":"RTX 5090","vram_gb":32,"term_months":1,"price_month_sek":8000,"price_hour_usd_equiv":1.03,"stock_available":0,"stock_total":8,"url":"https://obsidianpeaks.com/dedicated"},{"product":"dedicated","gpu":"RTX PRO 6000","vram_gb":96,"term_months":12,"price_hour_usd_equiv":1.55,"availability":"pre-order","url":"https://obsidianpeaks.com/rtx-pro-6000"},{"product":"on_demand","gpu":"RTX 5090","price_hour_sek_from":6.59}]}"#)?
+    let ded = obsidian_pricing_parse(pricing_raw, ctx)
+    assert ded.len() == 2
+    assert ded[0].sku == "obsidian_peaks:dedicated:rtx-5090:1m"
+    assert ded[0].gpu_model_key == .Some("rtx-5090-32gb")
+    let .Some(pd0) = ded[0].per_gpu_usd_h else { return }
+    assert pd0 == 1.03
+    assert ded[0].billing.as_db() == "reserved"
+    assert ded[0].available_bool == .Some(false)
+    assert ded[0].availability_known == true
+    assert ded[0].stock_label == .Some("0/8 available")
+    assert ded[1].sku == "obsidian_peaks:dedicated:rtx-pro-6000:12m"
+    assert ded[1].gpu_model_key == .Some("rtx-pro-6000-96gb")
+    assert ded[1].available_bool is .None
+    assert ded[1].availability_known == false
+    assert ded[1].stock_label == .Some("pre-order")
+}

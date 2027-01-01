@@ -1,0 +1,22 @@
+namespace gpuvista.adapters
+
+test "oracle_cloud parses USD pay-as-you-go GPU items" {
+    let raw = std.json.Value.parse(r#"{"items":[{"displayName":"GPU 2.10","metricName":"GPU Per Hour","partNumber":"B90001","currencyCodeLocalizations":[{"currencyCode":"USD","prices":[{"model":"PAY_AS_YOU_GO","value":2.0},{"model":"MONTHLY","value":99}]},{"currencyCode":"EUR","prices":[{"model":"PAY_AS_YOU_GO","value":1.8}]}]},{"displayName":"NVIDIA H200","metricName":"GPU","partNumber":"","currencyCodeLocalizations":[{"currencyCode":"usd","prices":[{"model":"pay_as_you_go","value":"3.25"}]}]},{"displayName":"Block Volume","metricName":"Storage GB","partNumber":"B1"}]}"#)?
+    let ctx = FetchCtx.new("Oracle Cloud", "oracle_cloud", "", "")
+    let offers = oracle_cloud_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "oracle_cloud-B90001"
+    assert offers[0].gpu_model_key is .None
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 > 1.999 && p0 < 2.001
+    assert offers[0].memory_per_gpu_gb is .None
+    assert offers[0].config_label == "GPU 2.10"
+    assert offers[1].sku == "oracle_cloud-nvidia-h200"
+    assert offers[1].gpu_model_key == .Some("h200-141gb")
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 > 3.249 && p1 < 3.251
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 141.0
+    assert offers[1].source == "api:oracle_cloud"
+    assert offers[0].raw_json.len() > 20
+}

@@ -1,0 +1,11 @@
+/// GPUVista adapters — JSON HTTP transport and 44 pure-JSON provider adapters.
+Package {
+    name: "gpuvista.adapters"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "gpuvista.domain", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,6 @@
+/// Shared domain model for GPUVista.
+Package {
+    name: "gpuvista.domain"
+    caps: []
+    test_caps: []
+}

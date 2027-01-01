@@ -1,0 +1,185 @@
+/// Adapter registry: slug -> adapter implementation.
+namespace gpuvista.adapters
+
+/// Number of adapters implemented (87 providers).
+pub fn implemented_count() -> u64 { 87 }
+
+pub fn fetch_provider(slug: str, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client, std.sys.Process, std.sys.Env, std.sys.Fs } fails { AdapterError } {
+    if slug.eq("akamai_cloud") {
+        return akamai_cloud_fetch(ctx)?
+    } else if slug.eq("akash_network") {
+        return akash_network_fetch(ctx)?
+    } else if slug.eq("clore_ai") {
+        return clore_ai_fetch(ctx)?
+    } else if slug.eq("cyfuture_ai") {
+        return cyfuture_ai_fetch(ctx)?
+    } else if slug.eq("exoscale") {
+        return exoscale_fetch(ctx)?
+    } else if slug.eq("gpu_ai") {
+        return gpu_ai_fetch(ctx)?
+    } else if slug.eq("gcore") {
+        return gcore_fetch(ctx)?
+    } else if slug.eq("lyceum") {
+        return lyceum_fetch(ctx)?
+    } else if slug.eq("nebius") {
+        return nebius_fetch(ctx)?
+    } else if slug.eq("nosana") {
+        return nosana_fetch(ctx)?
+    } else if slug.eq("nova_cloud") {
+        return nova_cloud_fetch(ctx)?
+    } else if slug.eq("ovh") {
+        return ovh_fetch(ctx)?
+    } else if slug.eq("openrelay") {
+        return openrelay_fetch(ctx)?
+    } else if slug.eq("oracle_cloud") {
+        return oracle_cloud_fetch(ctx)?
+    } else if slug.eq("runcrate") {
+        return runcrate_fetch(ctx)?
+    } else if slug.eq("spheron") {
+        return spheron_fetch(ctx)?
+    } else if slug.eq("theai_cloud") {
+        return theai_cloud_fetch(ctx)?
+    } else if slug.eq("thunder_compute") {
+        return thunder_compute_fetch(ctx)?
+    } else if slug.eq("verda") {
+        return verda_fetch(ctx)?
+    } else if slug.eq("vast_ai") {
+        return vast_ai_fetch(ctx)?
+    } else if slug.eq("vultr") {
+        return vultr_fetch(ctx)?
+    } else if slug.eq("scaleway") {
+        return scaleway_fetch(ctx)?
+    } else if slug.eq("swissgpu") {
+        return swissgpu_fetch(ctx)?
+    } else if slug.eq("ecohash") {
+        return ecohash_fetch(ctx)?
+    } else if slug.eq("empiriolabs_ai") {
+        return empiriolabs_ai_fetch(ctx)?
+    } else if slug.eq("lium") {
+        return lium_fetch(ctx)?
+    } else if slug.eq("theta_edgecloud") {
+        return theta_edgecloud_fetch(ctx)?
+    } else if slug.eq("utho") {
+        return utho_fetch(ctx)?
+    } else if slug.eq("voltagegpu") {
+        return voltagegpu_fetch(ctx)?
+    } else if slug.eq("cudo_compute") {
+        return cudo_compute_fetch(ctx)?
+    } else if slug.eq("e2e") {
+        return e2e_fetch(ctx)?
+    } else if slug.eq("hyperbolic") {
+        return hyperbolic_fetch(ctx)?
+    } else if slug.eq("novita") {
+        return novita_fetch(ctx)?
+    } else if slug.eq("runpod") {
+        return runpod_fetch(ctx)?
+    } else if slug.eq("hyperstack") {
+        return hyperstack_fetch(ctx)?
+    } else if slug.eq("salad") {
+        return salad_fetch(ctx)?
+    } else if slug.eq("beam") {
+        return beam_fetch(ctx)?
+    } else if slug.eq("cloudrift") {
+        return cloudrift_fetch(ctx)?
+    } else if slug.eq("geodd") {
+        return geodd_fetch(ctx)?
+    } else if slug.eq("leaseweb") {
+        return leaseweb_fetch(ctx)?
+    } else if slug.eq("obsidian_peaks") {
+        return obsidian_peaks_fetch(ctx)?
+    } else if slug.eq("packet_ai") {
+        return packet_ai_fetch(ctx)?
+    } else if slug.eq("quickpod") {
+        return quickpod_fetch(ctx)?
+    } else if slug.eq("shadeform") {
+        return shadeform_fetch(ctx)?
+    } else if slug.eq("acecloud") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("avian") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("beyond-pl") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("breezehost") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("canopywave") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("cerebrium") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("cirrascale") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("civo") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("cloudferro") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("coreweave") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("crusoe") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("database-mart") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("digitalocean") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("enverge") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("gmi-cloud") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("gpuaas") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("hetzner") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("hexabyte") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("hostinger") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("huggingface") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("hyper-ai") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("impossible-cloud") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("jarvislabs") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("kordin") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("koyeb") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("lambda-labs") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("latitude-sh") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("leaf-cloud") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("lightning-ai") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("massed-compute") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("mithril") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("neoxis") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("oblivus") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("orion-ai-factory") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("paperspace") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("replicate") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("seeweb") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("sesterce") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("stn-inc") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("together-ai") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("upcloud") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("yotta-shakti-cloud") {
+        return html_sidecar_fetch(ctx)?
+    } else if slug.eq("zettabyte") {
+        return html_sidecar_fetch(ctx)?
+    } else {
+        fail .UnknownProvider { slug: slug.clone() }
+    }
+}

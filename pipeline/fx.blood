@@ -1,0 +1,71 @@
+/// Daily FX refresh from Frankfurter (ECB reference rates) into fx_rates.
+namespace gpuvista.pipeline
+
+pub const FX_URL: str = "https://api.frankfurter.dev/v1/latest?base=USD"
+
+pub const FX_CURRENCIES: [str; 16] = [
+    "EUR", "INR", "CHF", "GBP", "JPY", "CAD", "AUD", "SGD",
+    "SEK", "NOK", "PLN", "BRL", "MXN", "KRW", "CNY", "HKD",
+]
+
+/// Convert units-per-USD to usd-per-unit.
+pub fn fx_usd_per_unit(units_per_usd: f64) -> Option<f64> {
+    if units_per_usd > 0.0 && std.f64.is_finite(units_per_usd) {
+        .Some(1.0 / units_per_usd)
+    } else { Option<f64>.None }
+}
+
+priv fn fx_parse_usd_per_unit(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(x) => fx_usd_per_unit(x),
+        .None => Option<f64>.None,
+    }
+}
+
+/// Fetch Frankfurter rates once per UTC day. Returns number of currencies upserted.
+pub fn run_fx_refresh_if_due(now: str) -> i64 needs { http.Client, sql.Db } fails { sql.Error } {
+    let today = if now.len() >= 10u64 { now[0..10].clone() } else { now.clone() }
+    match gpuvista.store.fx_last_rate_date()? {
+        .Some(d) => if d.eq(today) { return 0i64 },
+        .None => (),
+    }
+    let fetched: Result<std.json.Value, gpuvista.adapters.AdapterError> = try gpuvista.adapters.get_json(FX_URL, [])
+    match fetched {
+        .Err(e) => {
+            let msg = gpuvista.pipeline.adapter_error_text(e)
+            gpuvista.store.set_setting_text("fx_last_error", "fx refresh failed: ${msg}")?
+            0i64
+        }
+        .Ok(root) => {
+            let date_opt = gpuvista.adapters.json_str(root.clone(), "date")
+            let .Some(rate_date) = date_opt else {
+                gpuvista.store.set_setting_text("fx_last_error", "fx refresh: missing date")?
+                return 0i64
+            }
+            let rates_opt = root.get_view("rates")
+            let .Some(rates) = rates_opt else {
+                gpuvista.store.set_setting_text("fx_last_error", "fx refresh: missing rates")?
+                return 0i64
+            }
+            let n: i64 = 0
+            for cur in FX_CURRENCIES {
+                match rates.get_view(cur) {
+                    .Some(v) => {
+                        match fx_parse_usd_per_unit(v) {
+                            .Some(usd) => {
+                                let _ = gpuvista.store.upsert_fx_rate(cur.clone(), usd, "frankfurter", rate_date.clone(), now.clone())?
+                                n += 1
+                            }
+                            .None => (),
+                        }
+                    }
+                    .None => (),
+                }
+            }
+            gpuvista.store.set_setting_text("fx_last_fetch_at", now.clone())?
+            gpuvista.store.set_setting_text("fx_last_date", rate_date)?
+            gpuvista.store.set_setting_text("fx_last_error", "")?
+            n
+        }
+    }
+}

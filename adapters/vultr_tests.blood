@@ -1,0 +1,54 @@
+namespace gpuvista.adapters
+
+test "vultr parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"plans":[{"id":"gpu-amd-mi325x-8","gpu_type":"AMD_MI325X","gpu_count":8,"hourly_cost":31.92,"monthly_cost":21450.24,"gpu_vram_gb":2048,"ram":3145728,"disk":3840,"vcpu_count":256,"cpu_count":192,"locations":["ewr","ord"]},{"id":"slice","gpu_type":"NVIDIA L40S","gpu_count":"1/20","hourly_cost":0.5,"ram":1024,"disk":50,"locations":["ewr"]},{"id":"l40s-1","gpu_type":"NVIDIA L40S","gpu_count":1,"hourly_cost":0.96,"ram":32768,"disk":200,"cpu_count":16,"locations":[]},{"id":"nogpu","gpu_type":"Intel Xeon","gpu_count":1,"hourly_cost":0.1}]}"#)?
+    let ctx = FetchCtx.new("Vultr", "vultr", "", "")
+    let offers = vultr_parse(raw, ctx)
+    assert offers.len() == 2
+
+    assert offers[0].sku == "vultr-gpu-amd-mi325x-8"
+    assert offers[0].config_label == "8x AMD_MI325X"
+    assert offers[0].gpu_count == 8
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 3.99
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 31.92
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "mi325x-256gb"
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 2048.0
+    let .Some(r0) = offers[0].ram_gb else { return }
+    assert r0 == 3072.0
+    let .Some(d0) = offers[0].storage_gb else { return }
+    assert d0 == 3840.0
+    assert offers[0].vcpus == .Some(256)
+    assert offers[0].datacenter_code == .Some("ewr")
+    assert offers[0].source == "api:vultr"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "vultr-l40s-1"
+    assert offers[1].config_label == "1x NVIDIA L40S"
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.96
+    let .Some(k1) = offers[1].gpu_model_key else { return }
+    assert k1 == "l40s-48gb"
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 48.0
+    let .Some(r1) = offers[1].ram_gb else { return }
+    assert r1 == 32.0
+    assert offers[1].vcpus == .Some(16)
+    assert offers[1].datacenter_code.is_none()
+
+    let raw_metal = std.json.Value.parse(r#"{"plans":[],"plans_metal":[{"id":"metal-1","gpu_type":"NVIDIA H100","gpu_count":2,"hourly_cost":6.0,"ram":131072,"disk":1000,"locations":["lax"],"vcpu_count":0,"cpu_count":32}]}"#)?
+    let ctx2 = FetchCtx.new("Vultr", "vultr", "", "")
+    let offers_metal = vultr_parse(raw_metal, ctx2)
+    assert offers_metal.len() == 1
+    assert offers_metal[0].sku == "vultr-metal-1"
+    assert offers_metal[0].gpu_count == 2
+    let .Some(pm) = offers_metal[0].per_gpu_usd_h else { return }
+    assert pm == 3.0
+    let .Some(vm) = offers_metal[0].total_vram_gb else { return }
+    assert vm == 160.0
+    assert offers_metal[0].vcpus == .Some(32)
+    assert offers_metal[0].datacenter_code == .Some("lax")
+}

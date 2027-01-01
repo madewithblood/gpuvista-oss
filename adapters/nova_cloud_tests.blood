@@ -1,0 +1,53 @@
+namespace gpuvista.adapters
+
+test "nova_cloud parses node catalogue and divides node price by GPU count" {
+    let raw = std.json.Value.parse(r#"{"items":[{"cluster_name":"us-east-01","node":"node-17","gpu_type":"NVIDIA L40S","gpu_count":2,"gpu_price_hourly":3.2,"gpu_ram_mb":49152,"total_gpu_ram_mb":98304,"available":true,"cpu_cores":32,"cpu_model":"AMD EPYC 9354","ram_gb":256,"storage_gb":1920,"location":"Ashburn, VA"},{"node":"node-2","gpu_type":"NVIDIA H100","gpu_price_hourly":5.0,"available":"no","cluster_name":"","cpu_cores":0},{"gpu_type":"NVIDIA H100","gpu_price_hourly":0}]}"#)?
+    let ctx = FetchCtx.new("Nova Cloud", "nova_cloud", "", "")
+    let offers = nova_parse(raw, ctx)
+    assert offers.len() == 2
+
+    assert offers[0].sku == "nova_cloud-us-east-01-node-17-nvidia-l40s-2"
+    assert offers[0].config_label == "2x NVIDIA L40S"
+    assert offers[0].gpu_count == 2
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 1.6
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 3.2
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "l40s-48gb"
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 48.0
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 96.0
+    let .Some(vc0) = offers[0].vcpus else { return }
+    assert vc0 == 32
+    assert offers[0].cpu_model == .Some("AMD EPYC 9354")
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 256.0
+    let .Some(st0) = offers[0].storage_gb else { return }
+    assert st0 == 1920.0
+    assert offers[0].datacenter_code == .Some("us-east-01")
+    assert offers[0].region_label == .Some("Ashburn, VA")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("available")
+    assert offers[0].source == "api:nova_cloud"
+
+    assert offers[1].sku == "nova_cloud-node-2-nvidia-h100-1"
+    assert offers[1].config_label == "1x NVIDIA H100"
+    assert offers[1].gpu_count == 1
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 5.0
+    let .Some(k1) = offers[1].gpu_model_key else { return }
+    assert k1 == "h100-80gb"
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    assert mem1 == 80.0
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    assert vram1 == 80.0
+    assert offers[1].vcpus == .None
+    assert offers[1].datacenter_code == .None
+    assert offers[1].region_label == .None
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].stock_label == .Some("unavailable")
+    assert offers[0].raw_json.len() > 10
+}

@@ -1,0 +1,167 @@
+/// Leaseweb public dedicated GPU server catalog via the anonymous SAP OCC shop API.
+/// GET https://shop-api.leaseweb.com/occ/v2/leaseweb-spa/products/search?query=GPU&lang=en&curr=EUR&pageSize=100&fields=FULL&currentPage=N
+/// Prices are monthly dedicated server prices in local currency; converted at
+/// approximate USD constants and amortized over 720 hours and defaultGPUQuantity GPUs.
+namespace gpuvista.adapters
+
+pub const LEASEWEB_URL: str = "https://shop-api.leaseweb.com/occ/v2/leaseweb-spa/products/search?query=GPU&lang=en&curr=EUR&pageSize=100&fields=FULL&currentPage="
+
+priv fn leaseweb_usd_per_unit(curraw: str) -> Option<f64> {
+    let cur = std.text.upper(std.text.trim(curraw))
+    if cur.eq("USD") { Option<f64>.Some(1.0) }
+    else if cur.eq("EUR") { Option<f64>.Some(1.0597) }
+    else if cur.eq("CAD") { Option<f64>.Some(0.6925) }
+    else if cur.eq("GBP") { Option<f64>.Some(1.2699) }
+    else if cur.eq("SGD") { Option<f64>.Some(0.7679) }
+    else if cur.eq("JPY") { Option<f64>.Some(0.006153) }
+    else if cur.eq("AUD") { Option<f64>.Some(0.6473) }
+    else if cur.eq("HKD") { Option<f64>.Some(0.1275) }
+    else { Option<f64>.None }
+}
+
+priv fn leaseweb_leading_u64(text: str) -> Option<u64> {
+    let t = std.text.trim(text)
+    let out = ""
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48 && b <= 57 { out.push(t[i..i + 1]) } else { break }
+    }
+    if out.len() == 0 { return Option<u64>.None }
+    let parsed = std.num.parse_u64(out) catch { _ => return Option<u64>.None }
+    Option<u64>.Some(parsed)
+}
+
+priv fn leaseweb_clean_name(raw: str) -> str {
+    raw.replace("<em class=\"search-results-highlight\">", "").replace("</em>", "")
+}
+
+priv fn leaseweb_location(clean: str) -> str {
+    let parts = clean.split("|")
+    if parts.len() < 2 { return "" }
+    std.text.trim(parts[parts.len() - 1]).clone()
+}
+
+priv fn leaseweb_country(loc: str) -> Option<str> {
+    if loc.len() == 0 { return Option<str>.None }
+    if std.text.contains(loc, "Netherlands") { .Some("NL") }
+    else if std.text.contains(loc, "Germany") { .Some("DE") }
+    else if std.text.contains(loc, "Canada") { .Some("CA") }
+    else if std.text.contains(loc, "Singapore") { .Some("SG") }
+    else if std.text.contains(loc, "Japan") { .Some("JP") }
+    else if std.text.contains(loc, "Australia") { .Some("AU") }
+    else if std.text.contains(loc, "United States") { .Some("US") }
+    else if std.text.contains(loc, "United Kingdom") { .Some("GB") }
+    else if std.text.contains(loc, "France") { .Some("FR") }
+    else { Option<str>.None }
+}
+
+priv fn leaseweb_product(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !item.is_object() { return }
+    let gpu_name = json_text(item, "defaultGPUName") ?? ""
+    if gpu_name.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(gpu_name) else { return }
+    let code = json_text(item, "code") ?? ""
+    let part = slug_part(code)
+    let sku = if part.len() > 0 { "leaseweb:${part}" } else { "leaseweb:row-${idx}" }
+    if seen.contains(sku.clone()) { return }
+
+    let .Some(price_val) = nested_num_field(item, "price", "value") else { return }
+    if !(price_val > 0.0) { return }
+    let cur = nested_text_field(item, "price", "currencyIso")
+    let .Some(rate) = leaseweb_usd_per_unit(cur) else { return }
+    let monthly_usd = price_val * rate
+    let count = match json_text(item, "defaultGPUQuantity") {
+        .Some(q) => std.num.parse_u64(std.text.trim(q)) catch { _ => 1 },
+        .None => 1,
+    }
+    let count_n = if count < 1 { 1 } else if count > 1024 { 1024 } else { count }
+    let hourly_total = monthly_usd / 720.0
+    let per_raw = hourly_total / count_n.to_f64()
+    let .Some(per) = clean_price(.Some(per_raw)) else { return }
+    seen.insert(sku.clone())
+
+    let clean = leaseweb_clean_name(json_text(item, "name") ?? "")
+    let loc = leaseweb_location(clean)
+    let dc = json_text(item, "dc") ?? ""
+    let stock_raw = nested_text_field(item, "stock", "stockLevelStatus")
+    let stock_low = std.text.lower(stock_raw)
+    let avail_bool: Option<bool> = if stock_low.len() > 0 {
+        .Some(stock_low.eq("instock") || stock_low.eq("in_stock") || stock_low.eq("lowstock") || stock_low.eq("low_stock"))
+    } else { .None }
+    let stock_label: Option<str> = if stock_low.eq("instock") || stock_low.eq("in_stock") {
+        .Some("in_stock")
+    } else if stock_low.eq("lowstock") || stock_low.eq("low_stock") {
+        .Some("low_stock")
+    } else if stock_low.len() > 0 {
+        .Some(stock_low)
+    } else { .None }
+
+    let mem = vram_for_key(.Some(key.clone()))
+    let ram = leaseweb_leading_u64(json_text(item, "defaultRAM") ?? "")
+    let vcpus = pos_u64(num_field(item, "defaultTotalCPUCores"))
+    let path = json_text(item, "url") ?? ""
+    let offer_url = if path.starts_with("/") { "https://www.leaseweb.com${path}" } else { "https://www.leaseweb.com" }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, clean.clone())
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = count_n
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(hourly_total))
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, count_n)
+    o.vcpus = vcpus
+    if ram is .Some(v) { o.ram_gb = .Some(v.to_f64()) }
+    o.billing = .Reserved
+    o.available_bool = avail_bool
+    o.availability_known = avail_bool.is_some()
+    o.stock_label = stock_label
+    if dc.len() > 0 {
+        o.datacenter_code = .Some("leaseweb:${slug_part(dc)}")
+    }
+    if loc.len() > 0 {
+        o.region_label = .Some(loc.clone())
+    }
+    o.country_code = leaseweb_country(loc)
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some(offer_url)
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn leaseweb_parse_page(raw: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    match raw.get_view("products") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        leaseweb_product(item, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+}
+
+pub fn leaseweb_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    let page: u64 = 0
+    let more = true
+    while more && page < 12 {
+        let raw = get_json("${LEASEWEB_URL}${page}", [])?
+        let total_pages: u64 = match raw.get_view("pagination") {
+            .Some(pg) => match num_field(pg, "totalPages") {
+                .Some(v) => if v >= 1.0 { v.to_u64() } else { 1 },
+                .None => 1,
+            },
+            .None => 1,
+        }
+        leaseweb_parse_page(raw, ctx, mut offers, mut seen)
+        page += 1
+        if page >= total_pages { more = false }
+    }
+    offers
+}

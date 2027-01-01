@@ -1,0 +1,112 @@
+/// Packet.ai public GPU pricing feed (no key).
+/// GET https://dash.packet.ai/api/v2/public/gpu-pricing
+/// Only hourly items are ingested; monthly prices are skipped.
+namespace gpuvista.adapters
+
+pub const PACKET_AI_URL: str = "https://dash.packet.ai/api/v2/public/gpu-pricing"
+
+priv fn packet_offer(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !item.is_object() { return }
+    let unit = std.text.lower(std.text.trim(nested_text_field(item, "price", "unit")))
+    if !unit.eq("hour") { return }
+    let cur = std.text.lower(std.text.trim(nested_text_field(item, "price", "currency")))
+    if cur.len() > 0 && !cur.eq("usd") { return }
+    let .Some(cents) = nested_num_field(item, "price", "amountCents") else { return }
+    if !(cents > 0.0) { return }
+    let gpu_type = json_text(item, "gpuType") ?? ""
+    let name = json_text(item, "name") ?? ""
+    let key_src = if gpu_type.len() > 0 { gpu_type } else { name.clone() }
+    let .Some(key) = gpuvista.domain.gpu_key_for(key_src) else { return }
+    let count = gpu_count_or_one(num_field(item, "gpuCount"))
+    let total = cents / 100.0
+    let per_raw = total / count.to_f64()
+    let .Some(per) = clean_price(.Some(per_raw)) else { return }
+
+    let region_code = json_text(item, "region") ?? ""
+    let location = json_text(item, "location") ?? ""
+    let product_type = json_text(item, "productType") ?? ""
+    let name_part = slug_part(name)
+    let loc_part = if region_code.len() > 0 { slug_part(region_code) } else { "global" }
+    let type_part = slug_part(product_type)
+    let base_sku = if name_part.len() > 0 {
+        "packet_ai:${loc_part}:${type_part}:${name_part}:${count}"
+    } else {
+        "packet_ai:${loc_part}:row-${idx}"
+    }
+    if seen.contains(base_sku.clone()) { return }
+    seen.insert(base_sku.clone())
+
+    let avail = json_bool(item, "available")
+    let status_raw = json_text(item, "status") ?? ""
+    let known = avail.is_some() || status_raw.len() > 0
+    let avail_bool: Option<bool> = match avail {
+        .Some(b) => Option<bool>.Some(b),
+        .None => if status_raw.len() > 0 { .Some(std.text.lower(status_raw).eq("available")) } else { Option<bool>.None },
+    }
+    let stock: Option<str> = if status_raw.len() > 0 { .Some(status_raw.clone()) } else { .None }
+    let maxq = num_field(item, "maxQuantity")
+    let cap: Option<u64> = match maxq {
+        .Some(q) => if q > 0.0 { .Some(q.to_u64()) } else { .None },
+        .None => .None,
+    }
+    let vram = num_field(item, "vramGb")
+    let mem: Option<f64> = match vram {
+        .Some(v) => if v > 0.0 { .Some(v) } else { vram_for_key(.Some(key.clone())) },
+        .None => vram_for_key(.Some(key.clone())),
+    }
+    let billing = if std.text.lower(product_type).eq("dedicated") { gpuvista.domain.Billing.Reserved } else { gpuvista.domain.Billing.OnDemand }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, base_sku, name.clone())
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = count
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(total))
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, count)
+    o.billing = billing
+    o.available_bool = avail_bool
+    o.availability_known = known
+    o.stock_label = stock
+    o.capacity_available = cap
+    if region_code.len() > 0 {
+        o.datacenter_code = .Some("packet_ai:${slug_part(region_code)}")
+    }
+    if location.len() > 0 {
+        if region_code.len() > 0 {
+            o.region_label = .Some("${location} (${region_code})")
+        } else {
+            o.region_label = .Some(location.clone())
+        }
+    } else if region_code.len() > 0 {
+        o.region_label = .Some(region_code.clone())
+    }
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some("https://packet.ai/pricing")
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn packet_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    match raw.get_view("items") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        packet_offer(item, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn packet_ai_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(PACKET_AI_URL, [])?
+    packet_parse(raw, ctx)
+}

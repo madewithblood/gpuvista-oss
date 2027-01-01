@@ -1,0 +1,246 @@
+/// Novita GPU product catalogue.
+namespace gpuvista.adapters
+
+pub const NOVITA_URL: str = "https://api.novita.ai/gpu-instance/openapi/v1/products"
+pub const NOVITA_PRICE_UNIT: f64 = 0.00001
+
+priv fn novita_value_f64(v: std.json.Value) -> Option<f64> {
+    let parsed: Option<f64> = match v {
+        .Number { value } => try { .Some(std.json.decode<f64>(value.text)?) } catch { _ => Option<f64>.None },
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 {
+                Option<f64>.None
+            } else {
+                try { .Some(std.num.parse_f64(t)?) } catch { _ => Option<f64>.None }
+            }
+        }
+        _ => Option<f64>.None,
+    }
+    match parsed {
+        .Some(n) => finite(n),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn novita_value_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => if value.len() > 0 { .Some(value.clone()) } else { Option<str>.None },
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => Option<str>.None,
+    }
+}
+
+priv fn novita_value_truthy(v: std.json.Value) -> bool {
+    if v.is_null() {
+        return false
+    }
+    if v.as_bool() is .Some(b) {
+        return b
+    }
+    if v.as_str() is .Some(s) {
+        return s.len() > 0
+    }
+    if v.is_number() {
+        if novita_value_f64(v) is .Some(n) {
+            return n != 0.0
+        }
+        return true
+    }
+    if v.is_array() || v.is_object() {
+        return v.len() > 0
+    }
+    false
+}
+
+priv fn novita_first_text(v: std.json.Value, keys: [str]) -> Option<str> {
+    for key in keys {
+        if v.get_view(key) is .Some(x) {
+            if novita_value_truthy(x) {
+                if novita_value_text(x) is .Some(s) {
+                    if s.len() > 0 {
+                        return .Some(s)
+                    }
+                }
+            }
+        }
+    }
+    Option<str>.None
+}
+
+priv fn novita_first_f64(v: std.json.Value, keys: [str]) -> Option<f64> {
+    for key in keys {
+        if v.get_view(key) is .Some(x) {
+            if novita_value_truthy(x) {
+                return novita_value_f64(x)
+            }
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn novita_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => novita_value_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn novita_opt_u64(x: Option<f64>) -> Option<u64> {
+    match x {
+        .Some(f) => if f >= 0.0 { .Some(f.to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn novita_gpu_count(v: std.json.Value, key: str) -> u64 {
+    match novita_f64(v, key) {
+        .Some(f) => {
+            let n = f.to_i64()
+            if n >= 1 { n.to_u64() } else { 1 }
+        }
+        .None => 1,
+    }
+}
+
+priv fn novita_bounded_rate(value: Option<f64>) -> Option<f64> {
+    let .Some(v) = value else { return Option<f64>.None }
+    if v > 0.0 && v <= 1000.0 {
+        .Some(gpuvista.domain.round_usd(v))
+    } else {
+        Option<f64>.None
+    }
+}
+
+priv fn novita_total_usd(per: Option<f64>, gpus: u64) -> Option<f64> {
+    let .Some(p) = per else { return Option<f64>.None }
+    .Some(gpuvista.domain.round_usd(p * gpus.to_f64()))
+}
+
+priv fn novita_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let dash = std.text.rfind(k, "-") catch { _ => return Option<f64>.None }
+    if dash + 1 >= k.len() {
+        return Option<f64>.None
+    }
+    let tail = k[dash + 1 .. k.len()]
+    if !std.text.ends_with(tail, "gb") {
+        return Option<f64>.None
+    }
+    let num_txt = tail[0 .. tail.len() - 2]
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(num_txt)?) } catch { _ => Option<f64>.None }
+    let .Some(per_gpu) = parsed else { return Option<f64>.None }
+    if per_gpu > 0.0 {
+        .Some(per_gpu * count.to_f64())
+    } else {
+        Option<f64>.None
+    }
+}
+
+priv fn novita_available(state: Option<str>) -> Option<bool> {
+    let .Some(raw) = state else { return Option<bool>.None }
+    let s = std.text.lower(raw)
+    if std.text.contains(s, "out of stock") || std.text.contains(s, "unavailable") || std.text.contains(s, "sold out") || std.text.contains(s, "exhausted") {
+        .Some(false)
+    } else if std.text.contains(s, "available") || std.text.contains(s, "in stock") {
+        .Some(true)
+    } else {
+        Option<bool>.None
+    }
+}
+
+priv fn novita_parse_items(items: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        if !item.is_object() {
+            continue
+        }
+        let name = novita_first_text(item, ["name", "gpuName", "gpuType", "model", "displayName", "id"]) ?? ""
+        let gkey = gpuvista.domain.gpu_key_for(name)
+        let gpu_count = novita_gpu_count(item, "gpuCount")
+        let total_raw = novita_f64(item, "price")
+        let per_gpu: Option<f64> = match total_raw {
+            .Some(t) => novita_bounded_rate(.Some(t * NOVITA_PRICE_UNIT)),
+            .None => Option<f64>.None,
+        }
+        let sku_from_field = novita_first_text(item, ["id", "productId"])
+        let sku = match sku_from_field {
+            .Some(s) => s,
+            .None => if name.len() > 0 { name.clone() } else { "row-${i}" },
+        }
+
+        let vram_opt = novita_first_f64(item, ["vram", "vramGb", "memory", "memoryGb"])
+        let mem_gpu: Option<f64> = .None
+        let total_vram: Option<f64> = .None
+        match vram_opt {
+            .Some(vram) => {
+                if vram > 0.0 {
+                    mem_gpu = .Some(vram)
+                    total_vram = .Some(vram * gpu_count.to_f64())
+                } else {
+                    mem_gpu = novita_vram_for(gkey, 1)
+                    total_vram = novita_vram_for(gkey, gpu_count)
+                }
+            }
+            .None => {
+                mem_gpu = novita_vram_for(gkey, 1)
+                total_vram = novita_vram_for(gkey, gpu_count)
+            }
+        }
+
+        let state = novita_first_text(item, ["inventoryState", "inventory_state", "status"])
+        let available = novita_available(state)
+        let availability_known = state.is_some()
+        let vcpus = novita_opt_u64(novita_first_f64(item, ["vcpu", "vcpus"]))
+        let ram_gb = novita_first_f64(item, ["ram", "ramGb"])
+        let region_label = novita_first_text(item, ["region", "datacenter"])
+        let total_usd = novita_total_usd(per_gpu, gpu_count)
+
+        let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, name)
+        o.gpu_model_key = gkey
+        o.gpu_count = gpu_count
+        o.per_gpu_usd_h = per_gpu
+        o.total_usd_h = total_usd
+        o.vcpus = vcpus
+        o.ram_gb = ram_gb
+        o.memory_per_gpu_gb = mem_gpu
+        o.total_vram_gb = total_vram
+        o.region_label = region_label
+        o.available_bool = available
+        o.availability_known = availability_known
+        o.stock_label = state
+        o.source = "api:${ctx.slug}"
+        set_raw(mut o, item)
+        offers.push(move o)
+    }
+    offers
+}
+
+priv fn novita_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    if raw.is_array() {
+        return novita_parse_items(raw, ctx)
+    }
+    if raw.is_object() {
+        for key in ["products", "data", "items", "result"] {
+            if raw.get_view(key) is .Some(x) {
+                if x.is_array() {
+                    return novita_parse_items(x, ctx)
+                }
+            }
+        }
+    }
+    let empty: Vec<gpuvista.domain.Offer> = []
+    empty
+}
+
+pub fn novita_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    if ctx.api_key.len() == 0 {
+        fail .MissingKey { env: "NOVITA_API_KEY" }
+    }
+    let auth = "Bearer ${ctx.api_key}"
+    let headers: [(str, str)] = [("Authorization", auth)]
+    let raw = get_json(NOVITA_URL, headers)?
+    novita_parse(raw, ctx)
+}

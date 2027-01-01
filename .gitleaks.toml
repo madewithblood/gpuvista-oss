@@ -1,0 +1,19 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documented placeholder credentials and CI test values"
+paths = [
+  '''deploy/postgres/roles.sql''',
+  '''deploy/ci-smoke.sh''',
+  '''.github/workflows/ci.yml''',
+]
+regexes = [
+  '''ci_test_password''',
+  '''ci_admin_pw''',
+  '''POSTGRES_PASSWORD''',
+  '''GPUVISTA_MIGRATOR_PASSWORD''',
+  '''GPUVISTA_WEB_PASSWORD''',
+  '''GPUVISTA_SCHEDULER_PASSWORD''',
+  '''GPUVISTA_BACKUP_PASSWORD''',
+]

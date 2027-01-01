@@ -1,0 +1,201 @@
+/// Verda (formerly DataCrunch) public instance catalogue with per-location prices.
+namespace gpuvista.adapters
+
+pub const VERDA_URL: str = "https://api.verda.com/v1/instance-types"
+
+priv fn verda_num_value(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(x) => finite(x),
+        .None => match v.as_str_view() {
+            .Some(s) => {
+                let cleaned = std.text.trim(s).replace("$", "").replace(",", "").replace("USD", "")
+                let trimmed = std.text.trim(cleaned)
+                if trimmed.len() == 0 { return .None }
+                let f = std.num.parse_f64(trimmed) catch { _ => return .None }
+                finite(f)
+            }
+            .None => Option<f64>.None,
+        },
+    }
+}
+
+priv fn verda_num_at(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => verda_num_value(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn verda_int_from(v: Option<f64>) -> Option<u64> {
+    match v {
+        .Some(f) => {
+            if f < 0.000000001 || f >= 1_000_000.0 { return .None }
+            .Some(f.to_u64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn verda_int_at(item: std.json.Value, key: str) -> Option<u64> {
+    verda_int_from(verda_num_at(item, key))
+}
+
+priv fn verda_obj(item: std.json.Value, key: str) -> std.json.Value {
+    match item.get_view(key) {
+        .Some(v) => if v.is_object() { v.to_owned() } else { std.json.Value.Null },
+        .None => std.json.Value.Null,
+    }
+}
+
+priv fn verda_part_allowed(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45
+}
+
+priv fn verda_slug_part(value: str) -> str {
+    let lower = std.text.lower(value)
+    let raw = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if verda_part_allowed(b) {
+            if pending { raw.push("-") }
+            pending = false
+            raw.push(lower[i..i + 1])
+        } else {
+            pending = true
+        }
+    }
+    let start = 0
+    while start < raw.len() && raw.byte(start) == 45 { start += 1 }
+    let end = raw.len()
+    while end > start && raw.byte(end - 1) == 45 { end -= 1 }
+    raw[start..end].clone()
+}
+
+priv fn verda_vram_for(key: Option<str>, gpus: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * gpus.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn verda_push_offer(
+    mut offers: Vec<gpuvista.domain.Offer>,
+    ctx: FetchCtx,
+    it: std.json.Value,
+    sku: str,
+    label: str,
+    whole: f64,
+    billing: gpuvista.domain.Billing,
+    gpus: u64,
+    key: Option<str>,
+    vcpus: Option<u64>,
+    ram_gb: Option<f64>,
+    vram: Option<f64>,
+    dc: Option<str>,
+) {
+    let per_candidate = per_gpu(.Some(whole), gpus)
+    let per: Option<f64> = match per_candidate {
+        .Some(p) => if p > 0.0 && p <= 1000.0 { .Some(p) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+    let .Some(per_v) = per else { return }
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, label)
+    o.gpu_model_key = key.clone()
+    o.gpu_count = gpus
+    o.per_gpu_usd_h = .Some(per_v)
+    o.total_usd_h = .Some(whole)
+    o.currency = "USD"
+    o.billing = billing
+    o.vcpus = vcpus
+    o.ram_gb = ram_gb
+    o.total_vram_gb = vram
+    o.datacenter_code = dc.clone()
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, it)
+    offers.push(move o)
+}
+
+priv fn verda_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_array() { return offers }
+    for i in 0..raw.len() {
+        if raw.at_view(i) is .Some(it) {
+            if !it.is_object() { continue }
+            let gpu = verda_obj(it, "gpu")
+            let gpus_opt = verda_int_at(gpu, "number_of_gpus")
+            let gpus: u64 = match gpus_opt { .Some(n) => n, .None => 0 }
+            let model_txt = json_text(it, "model") ?? ""
+            let gpu_desc = json_text(gpu, "description") ?? ""
+            let raw_name = if model_txt.len() > 0 { model_txt } else { gpu_desc }
+            let key = gpuvista.domain.gpu_key_for(raw_name)
+            if gpus < 1 || key.is_none() { continue }
+
+            let cpu = verda_obj(it, "cpu")
+            let mem = verda_obj(it, "memory")
+            let gm = verda_obj(it, "gpu_memory")
+            let published_vram = verda_num_at(gm, "size_in_gigabytes")
+            let vram: Option<f64> = match published_vram {
+                .Some(v) => .Some(v),
+                .None => verda_vram_for(key.clone(), gpus),
+            }
+            let vcpus = verda_int_at(cpu, "number_of_cores")
+            let ram_gb = verda_num_at(mem, "size_in_gigabytes")
+
+            let inst_raw = json_text(it, "instance_type") ?? ""
+            let inst_part = verda_slug_part(inst_raw)
+
+            let item_name = json_text(it, "name") ?? ""
+            let key_text = match key { .Some(k) => k.clone(), .None => "" }
+            let label_name = if item_name.len() > 0 { item_name } else { key_text }
+            let label = "${gpus}x ${label_name}"
+
+            let locs_opt = it.get_view("location_prices")
+            let .Some(locs) = locs_opt else { continue }
+            if !locs.is_array() || locs.len() == 0 { continue }
+            for li in 0..locs.len() {
+                if locs.at_view(li) is .Some(loc) {
+                    if !loc.is_object() { continue }
+                    let dc_opt = json_text(loc, "location_code")
+                    let dc_for_part = dc_opt ?? ""
+                    let dc_part = verda_slug_part(dc_for_part)
+                    let sku_parts: Vec<str> = []
+                    sku_parts.push(ctx.slug.clone())
+                    if inst_part.len() > 0 { sku_parts.push(inst_part.clone()) }
+                    if dc_part.len() > 0 { sku_parts.push(dc_part.clone()) }
+                    let base_sku = std.text.join(sku_parts, "-")
+
+                    let on_demand = verda_num_at(loc, "price_per_hour")
+                    match on_demand {
+                        .Some(p) => if p > 0.0 {
+                            verda_push_offer(mut offers, ctx, it, base_sku.clone(), label.clone(), p, .OnDemand, gpus, key.clone(), vcpus, ram_gb, vram, dc_opt.clone())
+                        },
+                        .None => ()
+                    }
+                    let spot = verda_num_at(loc, "spot_price")
+                    match spot {
+                        .Some(p) => if p > 0.0 {
+                            let spot_sku = "${base_sku}-spot"
+                            verda_push_offer(mut offers, ctx, it, spot_sku, label.clone(), p, .Spot, gpus, key.clone(), vcpus, ram_gb, vram, dc_opt.clone())
+                        },
+                        .None => ()
+                    }
+                }
+            }
+        }
+    }
+    offers
+}
+
+pub fn verda_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(VERDA_URL, [])?
+    verda_parse(raw, ctx)
+}

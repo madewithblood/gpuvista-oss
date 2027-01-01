@@ -1,0 +1,398 @@
+/// OVH public cloud order catalogue (keyless, IE subsidiary / EUR pricing).
+namespace gpuvista.adapters
+
+pub const ovh_URL: str = "https://eu.api.ovh.com/v1/order/catalog/public/cloud?ovhSubsidiary=IE"
+
+priv fn ovh_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn ovh_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 12 || b == 11
+}
+
+priv fn ovh_at(s: str, i: u64, needle: str) -> bool {
+    if i + needle.len() > s.len() {
+        return false
+    }
+    for j in 0..needle.len() {
+        if s.byte(i + j) != needle.byte(j) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ovh_skip_space(s: str, start: u64) -> u64 {
+    let j = start
+    while j < s.len() && ovh_is_space(s.byte(j)) {
+        j = j + 1
+    }
+    j
+}
+
+priv fn ovh_digits_value(s: str, start: u64, end: u64) -> u64 {
+    let v: u64 = 0
+    for i in start..end {
+        v = v * 10 + (s.byte(i) - 48).to_u64()
+    }
+    v
+}
+
+priv fn ovh_slug(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw)
+    let out = std.bytes.Bytes.new()
+    let pending_dash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alnum = (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+        if alnum {
+            if pending_dash && out.len() > 0 {
+                out.push_byte(45)
+            }
+            out.push_byte(b)
+            pending_dash = false
+        } else if out.len() > 0 {
+            pending_dash = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ovh_finite_val(v: std.json.Value) -> Option<f64> {
+    if v.is_number() {
+        if v.as_f64() is .Some(x) {
+            if std.f64.is_finite(x) {
+                return .Some(x)
+            }
+        }
+        return Option<f64>.None
+    }
+    if v.is_str() {
+        let raw = v.as_str() ?? ""
+        let s = raw.trim().clone()
+        if s.len() == 0 {
+            return Option<f64>.None
+        }
+        let parsed: Option<f64> = try {
+            .Some(std.num.parse_f64(s)?)
+        } catch {
+            std.Malformed { .. } => Option<f64>.None,
+        }
+        match parsed {
+            .Some(x) => if std.f64.is_finite(x) { return .Some(x) },
+            .None => ()
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn ovh_finite(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(x) => ovh_finite_val(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn ovh_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    match key.clone() {
+        .Some(k) => {
+            for spec in gpuvista.domain.all_gpu_specs() {
+                if spec.key.eq(k) {
+                    return .Some(spec.memory_per_gpu_gb.to_f64() * count.to_f64())
+                }
+            }
+            Option<f64>.None
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn ovh_gpu_count(plan_code: str, invoice_name: str) -> Option<u64> {
+    let p = std.text.ascii_lower_str(plan_code)
+    for i in 0..p.len() {
+        if p.byte(i) != 45 {
+            continue
+        }
+        let start = i + 1
+        let j = start
+        while j < p.len() && ovh_is_digit(p.byte(j)) {
+            j = j + 1
+        }
+        if j > start && ovh_at(p, j, "-gpu-") {
+            return .Some(ovh_digits_value(p, start, j))
+        }
+    }
+    let inv = std.text.ascii_lower_str(invoice_name)
+    for i in 0..inv.len() {
+        if !ovh_at(inv, i, "model:") {
+            continue
+        }
+        let after = ovh_skip_space(inv, i + 6)
+        let d0 = after
+        let j = d0
+        while j < inv.len() && ovh_is_digit(inv.byte(j)) {
+            j = j + 1
+        }
+        if j > d0 {
+            if j < inv.len() {
+                if inv.byte(j) == 120 {
+                    return .Some(ovh_digits_value(inv, d0, j))
+                }
+            }
+        }
+    }
+    Option<u64>.None
+}
+
+priv fn ovh_hourly_price(item: std.json.Value) -> Option<f64> {
+    match item.get_view("pricings") {
+        .Some(ps) => {
+            for i in 0..ps.len() {
+                if ps.at_view(i) is .Some(pr) {
+                    let desc_raw = json_text(pr, "description") ?? ""
+                    let desc = std.text.lower(desc_raw)
+                    let unit_raw = json_text(pr, "intervalUnit") ?? ""
+                    let unit = std.text.lower(unit_raw)
+                    let hourly_match = std.text.contains(desc, "hour")
+                    let matched = hourly_match
+                    if !matched && unit.eq("hour") {
+                        match ovh_finite(pr, "interval") {
+                            .Some(iv) => {
+                                if iv >= 1.0 && iv.to_i64() == 1 {
+                                    matched = true
+                                }
+                            }
+                            .None => ()
+                        }
+                    }
+                    if matched {
+                        match ovh_finite(pr, "price") {
+                            .Some(v) => return .Some(v / 100000000.0),
+                            .None => ()
+                        }
+                    }
+                }
+            }
+            Option<f64>.None
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn ovh_extract_model(invoice: str) -> Option<str> {
+    let inv = std.text.ascii_lower_str(invoice)
+    for i in 0..inv.len() {
+        if !ovh_at(inv, i, "model:") {
+            continue
+        }
+        let after = ovh_skip_space(inv, i + 6)
+        let d0 = after
+        let j = d0
+        while j < inv.len() && ovh_is_digit(inv.byte(j)) {
+            j = j + 1
+        }
+        if j > d0 {
+            if j < inv.len() {
+                if inv.byte(j) == 120 {
+                    let after_x = ovh_skip_space(inv, j + 1)
+                    let c0 = after_x
+                    let end = c0
+                    while end < inv.len() {
+                        let b = inv.byte(end)
+                        let alnum = (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+                        if !alnum {
+                            break
+                        }
+                        end = end + 1
+                    }
+                    if end > c0 {
+                        let buf = std.bytes.Bytes.new()
+                        for t in c0..end {
+                            buf.push_byte(inv.byte(t))
+                        }
+                        return .Some(buf.to_str() ?? "")
+                    }
+                }
+            }
+        }
+    }
+    Option<str>.None
+}
+
+priv fn ovh_cores(invoice: str) -> Option<u64> {
+    let inv = std.text.ascii_lower_str(invoice)
+    for i in 0..inv.len() {
+        if !ovh_at(inv, i, "vcores:") {
+            continue
+        }
+        let d0 = ovh_skip_space(inv, i + 7)
+        let j = d0
+        while j < inv.len() && ovh_is_digit(inv.byte(j)) {
+            j = j + 1
+        }
+        if j > d0 {
+            return .Some(ovh_digits_value(inv, d0, j))
+        }
+    }
+    Option<u64>.None
+}
+
+priv fn ovh_memory(invoice: str) -> Option<f64> {
+    let inv = std.text.ascii_lower_str(invoice)
+    for i in 0..inv.len() {
+        if !ovh_at(inv, i, "memory:") {
+            continue
+        }
+        let d0 = ovh_skip_space(inv, i + 7)
+        let j = d0
+        while j < inv.len() && ovh_is_digit(inv.byte(j)) {
+            j = j + 1
+        }
+        if j == d0 {
+            continue
+        }
+        let num_end = j
+        if j < inv.len() {
+            if inv.byte(j) == 46 {
+                let k = j + 1
+                let frac_end = k
+                while frac_end < inv.len() && ovh_is_digit(inv.byte(frac_end)) {
+                    frac_end = frac_end + 1
+                }
+                if frac_end > k {
+                    num_end = frac_end
+                }
+            }
+        }
+        let after_num = ovh_skip_space(inv, num_end)
+        if ovh_at(inv, after_num, "gib") {
+            let buf = std.bytes.Bytes.new()
+            for t in d0..num_end {
+                buf.push_byte(inv.byte(t))
+            }
+            let txt = buf.to_str() ?? ""
+            let parsed: Option<f64> = try {
+                .Some(std.num.parse_f64(txt)?)
+            } catch {
+                std.Malformed { .. } => Option<f64>.None,
+            }
+            match parsed {
+                .Some(v) => if std.f64.is_finite(v) { return .Some(v) },
+                .None => ()
+            }
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn ovh_eur_rate(ctx: FetchCtx) -> f64 {
+    let raw = ctx.extra_key.trim().clone()
+    if raw.len() > 0 {
+        let parsed: Option<f64> = try {
+            .Some(std.num.parse_f64(raw)?)
+        } catch {
+            std.Malformed { .. } => Option<f64>.None,
+        }
+        match parsed {
+            .Some(v) => {
+                if std.f64.is_finite(v) && v > 0.0 && v <= 10.0 {
+                    return v
+                }
+            }
+            .None => ()
+        }
+    }
+    1.08
+}
+
+priv fn ovh_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let currency = match raw.get_view("locale") {
+        .Some(loc) => {
+            let code_raw = json_text(loc, "currencyCode") ?? ""
+            let code = code_raw.trim().clone()
+            if code.len() > 0 {
+                std.text.upper(code)
+            } else {
+                "EUR"
+            }
+        }
+        .None => "EUR",
+    }
+    let rate = if currency.eq("EUR") {
+        ovh_eur_rate(ctx)
+    } else {
+        1.0
+    }
+    match raw.get_view("addons") {
+        .Some(addons) => {
+            for i in 0..addons.len() {
+                if addons.at_view(i) is .Some(item) {
+                    let plan_code = json_text(item, "planCode") ?? ""
+                    if !std.text.contains(plan_code, ".hour.consumption") {
+                        continue
+                    }
+                    let invoice = json_text(item, "invoiceName") ?? ""
+                    let count_opt = ovh_gpu_count(plan_code, invoice)
+                    let .Some(count) = count_opt else {
+                        continue
+                    }
+                    if count == 0 {
+                        continue
+                    }
+                    let hour_opt = ovh_hourly_price(item)
+                    let .Some(hour) = hour_opt else {
+                        continue
+                    }
+                    let per_value = (hour / count.to_f64()) * rate
+                    let per = clean_price(.Some(per_value))
+                    let .Some(per_price) = per else {
+                        continue
+                    }
+                    let total = clean_price(.Some(hour * rate))
+                    let model = ovh_extract_model(invoice) ?? plan_code.clone()
+                    let key: Option<str> = match gpuvista.domain.gpu_key_for(model) {
+                        .Some(k) => Option<str>.Some(k),
+                        .None => gpuvista.domain.gpu_key_for(plan_code),
+                    }
+                    let cores = ovh_cores(invoice)
+                    let memory = ovh_memory(invoice)
+                    let part = ovh_slug(plan_code)
+                    let sku = if part.len() > 0 {
+                        "${ctx.slug}-${part}"
+                    } else {
+                        ctx.slug.clone()
+                    }
+                    let config_label = if invoice.len() > 0 {
+                        invoice.clone()
+                    } else {
+                        plan_code.clone()
+                    }
+                    let per_gpu_vram = ovh_vram_for(key.clone(), 1)
+                    let total_vram = ovh_vram_for(key.clone(), count)
+                    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+                    o.gpu_model_key = key
+                    o.gpu_count = count
+                    o.per_gpu_usd_h = .Some(per_price)
+                    o.total_usd_h = total
+                    o.fx_rate = rate
+                    o.vcpus = cores
+                    o.ram_gb = memory
+                    o.memory_per_gpu_gb = per_gpu_vram
+                    o.total_vram_gb = total_vram
+                    o.source = "api:${ctx.slug}"
+                    set_raw(mut o, item)
+                    offers.push(move o)
+                }
+            }
+        }
+        .None => ()
+    }
+    offers
+}
+
+pub fn ovh_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { AdapterError } {
+    let raw = get_json_via_curl(ovh_URL, [], "ovh")?
+    ovh_parse(raw, ctx)
+}

@@ -1,0 +1,25 @@
+namespace gpuvista.adapters
+
+test "akamai parses gpu plans and region overrides" {
+    let raw = std.json.Value.parse(r#"{"data":[{"id":"g6-standard-1","label":"Linode 2GB","price":{"hourly":0.02},"vcpus":1,"memory":2048,"disk":51200,"network_out":2000},{"id":"gpu-1","label":"NVIDIA RTX 4000 Ada","price":{"hourly":0.72},"gpus":1,"vcpus":8,"memory":32768,"disk":204800,"network_out":10000,"region_prices":[{"id":"us-east","hourly":0.75}]}]}"#)?
+    let ctx = FetchCtx.new("Akamai Cloud", "akamai_cloud", "", "")
+    let offers = akamai_cloud_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "akamai_cloud:gpu-1"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 0.72
+    let .Some(ram) = offers[0].ram_gb else { return }
+    assert ram == 32.0
+    assert offers[1].sku == "akamai_cloud:gpu-1:us-east"
+    assert offers[1].region_label == .Some("us-east")
+    assert offers[0].raw_json.len() > 10
+}
+
+test "header lookup and Retry-After parsing" {
+    let hdrs = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 15\r\nContent-Type: application/json\r\n"
+    assert header_value(hdrs, "retry-after") == .Some("15")
+    assert retry_after_seconds(hdrs) == .Some(15u64)
+    assert retry_after_seconds("Content-Type: application/json\r\n") is .None
+    assert retry_after_value("Wed, 21 Oct 2015 07:28:00 GMT") is .None
+    assert retry_after_value(" 30 ") == .Some(30u64)
+}

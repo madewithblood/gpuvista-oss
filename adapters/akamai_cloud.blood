@@ -1,0 +1,85 @@
+/// Akamai Cloud (Linode) GPU plans from the public Linode types API.
+namespace gpuvista.adapters
+
+priv const AKAMAI_URL: str = "https://api.linode.com/v4/linode/types"
+
+priv fn akamai_cloud_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("data") {
+        .Some(data) => {
+            for i in 0..data.len() {
+                if data.at_view(i) is .Some(item) {
+                    let ident = json_text(item, "id") ?? ""
+                    let label = json_text(item, "label") ?? ""
+                    if ident.len() == 0 { continue }
+                    let hay = "${ident} ${label}"
+                    if !std.text.contains(std.text.lower(hay), "gpu") { continue }
+                    let sku = "${ctx.slug}:${ident}"
+                    let key = gpuvista.domain.gpu_key_for(hay)
+                    let hourly = json_obj_f64(item, "price", "hourly")
+                    let total = clean_price(hourly)
+                    let gpus = gpu_count_or_one(json_f64(item, "gpus"))
+                    let per = per_gpu(total, gpus)
+                    let memory = json_f64(item, "memory")
+                    let disk = json_f64(item, "disk")
+                    let net = json_f64(item, "network_out")
+                    let vcpus = json_f64(item, "vcpus")
+                    let ram_gb: Option<f64> = match memory { .Some(v) => .Some(v / 1024.0), .None => Option<f64>.None }
+                    let storage_gb: Option<f64> = match disk { .Some(v) => .Some(v / 1024.0), .None => Option<f64>.None }
+                    let net_gbps: Option<f64> = match net { .Some(v) => .Some(v / 1000.0), .None => Option<f64>.None }
+                    let cpu_v: Option<u64> = match vcpus { .Some(v) => .Some(v.to_u64()), .None => Option<u64>.None }
+
+                    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku.clone(), label.clone())
+                    o.gpu_model_key = key.clone()
+                    o.gpu_count = gpus
+                    o.per_gpu_usd_h = per
+                    o.total_usd_h = total
+                    o.vcpus = cpu_v
+                    o.ram_gb = ram_gb
+                    o.storage_gb = storage_gb
+                    o.network_bandwidth_gbps = net_gbps
+                    o.available_bool = .None
+                    o.availability_known = false
+                    o.source = "api:${ctx.slug}"
+                    set_raw(mut o, item)
+                    offers.push(move o)
+
+                    // Region-specific hourly overrides are separate line items.
+                    match item.get_view("region_prices") {
+                        .Some(rps) => {
+                            for j in 0..rps.len() {
+                                if rps.at_view(j) is .Some(rp) {
+                                    let rh = clean_price(json_f64(rp, "hourly"))
+                                    if rh is .None { continue }
+                                    let rid = json_text(rp, "id") ?? "region"
+                                    let ro = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, "${sku}:${rid}", label.clone())
+                                    ro.gpu_model_key = key.clone()
+                                    ro.gpu_count = gpus
+                                    ro.per_gpu_usd_h = per_gpu(rh, gpus)
+                                    ro.total_usd_h = rh
+                                    ro.vcpus = cpu_v
+                                    ro.ram_gb = ram_gb
+                                    ro.storage_gb = storage_gb
+                                    ro.network_bandwidth_gbps = net_gbps
+                                    ro.datacenter_code = .Some(rid.clone())
+                                    ro.region_label = .Some(rid)
+                                    ro.source = "api:${ctx.slug}"
+                                    set_raw(mut ro, rp)
+                                    offers.push(move ro)
+                                }
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+            }
+        }
+        .None => ()
+    }
+    offers
+}
+
+pub fn akamai_cloud_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(AKAMAI_URL, [])?
+    akamai_cloud_parse(raw, ctx)
+}

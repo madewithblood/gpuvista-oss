@@ -1,0 +1,301 @@
+/// HTTP app middleware: security headers, CORS allowlist, rate limiting, request IDs,
+/// request-body cap, custom 404/500, ETag/304, Cache-Control and Last-Modified.
+namespace gpuvista.api
+
+@derive(Copy)
+pub struct RateBucket {
+    window_ns: i64,
+    count: i64,
+}
+
+@derive(Copy)
+pub struct LastModState {
+    checked_ns: i64,
+    ts_ns: i64,
+}
+
+priv const RATE_WINDOW_NS: i64 = 60_000_000_000
+priv const API_RATE_LIMIT: i64 = 120
+priv const PAGE_RATE_LIMIT: i64 = 300
+priv const MAX_REQUEST_BODY: u64 = 1_000_000
+priv const LASTMOD_CACHE_NS: i64 = 5_000_000_000
+
+pub fn cors_config() -> http.CorsConfig {
+    let origins: Vec<str> = []
+    origins.push("https://gpuvista.com")
+    origins.push("https://www.gpuvista.com")
+    http.CorsConfig {
+        allow_origins: origins,
+        allow_methods: "GET, HEAD, OPTIONS",
+        allow_headers: "Accept, Content-Type",
+        allow_credentials: false,
+        max_age_secs: .Some(600),
+    }
+}
+
+@overflow(wrap)
+priv fn fnv_bytes(bs: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for b in bs {
+        h = (h ^ b.to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+priv fn resp_body_hash(resp: http.Response) -> u64 {
+    match resp.body {
+        .Text(s) => fnv_bytes(s),
+        .Bytes(v) => fnv_bytes(v.view_of()),
+        .Empty => 0u64,
+        .SizedEmpty(_) => 0u64,
+    }
+}
+
+priv fn pad2(v: u8) -> str {
+    if v < 10u8 { "0${v}" } else { "${v}" }
+}
+
+pub fn http_date_from_ns(ts_ns: i64) -> str {
+    let dt = std.time.utc(std.time.Timestamp { ns: ts_ns })
+    let wd = std.time.weekday_short(std.time.weekday(dt.date))
+    let mo = std.time.month_short(dt.date.month)
+    let day = pad2(dt.date.day)
+    let yr = dt.date.year
+    let hh = pad2(dt.time.hour)
+    let mm = pad2(dt.time.minute)
+    let ss = pad2(dt.time.second)
+    "${wd}, ${day} ${mo} ${yr} ${hh}:${mm}:${ss} GMT"
+}
+
+priv fn request_path(req: http.Request) -> str {
+    let p: str = try { std.text.from_utf8_slice(req.path())? } catch { _ => "/" }
+    p
+}
+
+priv fn client_ip(req: http.Request) -> str {
+    match req.header("CF-Connecting-IP") {
+        .Some(v) => {
+            let t = std.text.trim(v)
+            if t.len() > 0u64 && t.len() <= 64u64 { return t.clone() }
+        }
+        .None => (),
+    }
+    match req.header("X-Real-IP") {
+        .Some(v) => {
+            let t = std.text.trim(v)
+            if t.len() > 0u64 && t.len() <= 64u64 { return t.clone() }
+        }
+        .None => (),
+    }
+    match req.header("X-Forwarded-For") {
+        .Some(v) => {
+            let t = std.text.trim(v)
+            let comma: i64 = -1
+            for i in 0..t.len() {
+                if t.byte(i) == 44 { comma = i.to_i64(); break }
+            }
+            let first = if comma > 0 { std.text.trim(t[0..comma.to_u64()]).clone() } else { t.clone() }
+            if first.len() > 0u64 && first.len() <= 64u64 { return first }
+        }
+        .None => (),
+    }
+    "unknown"
+}
+
+priv fn is_rate_exempt(path: str) -> bool {
+    path.starts_with("/health/") || path.eq("/health/live") || path.eq("/health/ready")
+        || path.eq("/health/scheduler") || path.starts_with("/v1/health")
+        || path.eq("/metrics") || path.starts_with("/static/")
+}
+
+pub layer HardenedApp: http.App needs { http.App, std.sys.Clock, sql.Db } {
+    let buckets: std.sync.Mutex<Map<str, RateBucket>> = std.sync.Mutex.new(Map.new<str, RateBucket>())
+    let last_mod: std.sync.Mutex<LastModState> = std.sync.Mutex.new(LastModState { checked_ns: 0, ts_ns: 0 })
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let cfg = cors_config()
+        let path = request_path(req)
+        let now_ns = std.sys.Clock.wall().ns
+        let rid = "gv-${std.sync.next_unique_id()}-${now_ns}"
+        if req.cors_preflight(cfg.clone()) is .Some(pre) {
+            let r = harden_response(pre)
+            let r = add_resp_header(r, "X-Request-Id", rid)
+            return r
+        }
+        // Request body limit (1 MB); API is read-only GET/HEAD/OPTIONS.
+        let too_large = req.body_bytes().len() > MAX_REQUEST_BODY
+        let bad_len = false
+        match req.header("Content-Length") {
+            .Some(v) => {
+                let n = std.num.parse_u64(std.text.trim(v)) catch { _ => 0u64 }
+                if n > MAX_REQUEST_BODY { bad_len = true }
+            }
+            .None => (),
+        }
+        if too_large || bad_len {
+            let r = http.Response.error_json(413u16, "payload_too_large", "request body exceeds 1 MB limit")
+            r = harden_response(r)
+            r = add_resp_header(r, "Cache-Control", "no-store")
+            r = add_resp_header(r, "X-Request-Id", rid)
+            req.apply_cors(mut r, cfg)
+            return r
+        }
+        // Per-IP rate limit (API 120/min, pages 300/min); health/metrics/static exempt.
+        if !is_rate_exempt(path) && !req.method().eq(http.Method.Options) {
+            let is_api = path.starts_with("/v1/") || path.starts_with("/exports/")
+            let limit: i64 = if is_api { API_RATE_LIMIT } else { PAGE_RATE_LIMIT }
+            let bucket_key = "${if is_api { "api:" } else { "page:" }}${client_ip(req)}"
+            let decision: (bool, i64, i64) = buckets.with { mut m =>
+                let b = match m.lookup(bucket_key.clone()) {
+                    .Some(v) => v,
+                    .None => RateBucket { window_ns: now_ns, count: 0 },
+                }
+                let cur = if now_ns < b.window_ns || now_ns - b.window_ns >= RATE_WINDOW_NS {
+                    RateBucket { window_ns: now_ns, count: 0 }
+                } else { b }
+                if cur.count >= limit {
+                    let remain_ns = cur.window_ns + RATE_WINDOW_NS - now_ns
+                    let retry_s: i64 = if remain_ns <= 0 { 1 } else { (remain_ns + 999_999_999) / 1_000_000_000 }
+                    m.insert(bucket_key.clone(), cur)
+                    (false, retry_s, 0i64)
+                } else {
+                    let nb = RateBucket { window_ns: cur.window_ns, count: cur.count + 1 }
+                    m.insert(bucket_key.clone(), nb)
+                    (true, 0i64, limit - nb.count)
+                }
+            }
+            let allowed = decision.0
+            let retry_s = decision.1
+            let _remaining = decision.2
+            if !allowed {
+                let r = http.Response.error_json(429u16, "rate_limit_exceeded", "too many requests; retry later")
+                r = harden_response(r)
+                r = add_resp_header(r, "Retry-After", "${retry_s}")
+                r = add_resp_header(r, "Cache-Control", "no-store")
+                r = add_resp_header(r, "X-Request-Id", rid.clone())
+                r = add_resp_header(r, "X-RateLimit-Limit", "${limit}")
+                r = add_resp_header(r, "X-RateLimit-Remaining", "0")
+                req.apply_cors(mut r, cfg)
+                return r
+            }
+        }
+        let res = http.App.handle(mut req)
+        let is_api = path.starts_with("/v1/") || path.starts_with("/exports/")
+        // Custom 404/500 answers.
+        if res.status == 404u16 {
+            let custom_html = res.content_type.starts_with("text/html") && http.Body.len(res.body) > 0u64;
+            if is_api {
+                let e = http.Response.error_json(404u16, "not_found", "resource not found")
+                e = append_security(e)
+                e = add_resp_header(e, "Cache-Control", "no-store")
+                e = add_resp_header(e, "X-Request-Id", rid.clone())
+                req.apply_cors(mut e, cfg)
+                return e
+            }
+            if !custom_html {
+                let body = not_found_html(path.clone())
+                let e = http.Response.text(404u16, body).with_content_type("text/html; charset=utf-8")
+                e = append_security(e)
+                e = add_resp_header(e, "Cache-Control", "no-store")
+                e = add_resp_header(e, "X-Request-Id", rid.clone())
+                req.apply_cors(mut e, cfg)
+                return e
+            }
+        }
+        if res.status == 500u16 {
+            if is_api && res.content_type.starts_with("application/json") && http.Body.len(res.body) > 0u64 {
+                // preserve structured handler error
+            } else if is_api {
+                let e = http.Response.error_json(500u16, "internal_error", "server error")
+                e = append_security(e)
+                e = add_resp_header(e, "Cache-Control", "no-store")
+                e = add_resp_header(e, "X-Request-Id", rid.clone())
+                req.apply_cors(mut e, cfg)
+                return e
+            } else {
+                let body = server_error_html()
+                let e = http.Response.text(500u16, body).with_content_type("text/html; charset=utf-8")
+                e = append_security(e)
+                e = add_resp_header(e, "Cache-Control", "no-store")
+                e = add_resp_header(e, "X-Request-Id", rid.clone())
+                req.apply_cors(mut e, cfg)
+                return e
+            }
+        }
+        // Security + request id + CORS.
+        res = append_security(res)
+        res = add_resp_header(res, "X-Request-Id", rid)
+        // Cache policy.
+        let no_store = res.status != 200u16 || path.starts_with("/health/") || path.starts_with("/v1/health")
+            || path.eq("/metrics") || path.eq("/health/live") || path.eq("/health/ready") || path.eq("/health/scheduler");
+        let has_cc = res.header("Cache-Control") is .Some(_);
+        if !has_cc {
+            let cc: str = if no_store { "no-store" }
+                else if is_api { "public, max-age=30, stale-while-revalidate=120" }
+                else { "public, max-age=60, stale-while-revalidate=300" }
+            res = add_resp_header(res, "Cache-Control", cc)
+        }
+        if res.header("Vary") is .None {
+            res = add_resp_header(res, "Vary", "Accept-Encoding, Origin")
+        }
+        // Last-Modified for cacheable 200 GET/HEAD responses (cached 5s).
+        let method_ok = req.method().eq(http.Method.Get) || req.method().eq(http.Method.Head)
+        let cacheable = !no_store && method_ok && !path.starts_with("/static/")
+        if cacheable {
+            let lm_ts: i64 = last_mod.with { mut lm =>
+                if lm.checked_ns > 0 && now_ns >= lm.checked_ns && now_ns - lm.checked_ns < LASTMOD_CACHE_NS {
+                    lm.ts_ns
+                } else {
+                    let v: i64 = 0i64
+                    let raw = gpuvista.store.last_data_timestamp() catch { _ => Option<str>.None }
+                    match raw {
+                        .Some(s) => {
+                            let ts_opt: Option<std.time.Timestamp> = try { .Some(std.time.parse_rfc3339(s)?) } catch { _ => .None }
+                            match ts_opt {
+                                .Some(ts) => v = ts.ns,
+                                .None => (),
+                            }
+                        }
+                        .None => (),
+                    }
+                    lm.checked_ns = now_ns
+                    lm.ts_ns = v
+                    v
+                }
+            }
+            if lm_ts > 0i64 {
+                res = add_resp_header(res, "Last-Modified", http_date_from_ns(lm_ts))
+            }
+            // ETag + conditional 304.
+            if res.status == 200u16 && http.Body.len(res.body) > 0u64 {
+                let etag = "\"${resp_body_hash(res.clone())}\""
+                res = add_resp_header(res, "ETag", etag.clone())
+                let inm = match req.header("If-None-Match") { .Some(v) => v.clone(), .None => "" }
+                if inm.len() > 0u64 && (inm.eq(etag.clone()) || inm.eq("*")) {
+                    let e = http.Response.empty(304u16)
+                    e = append_security(e)
+                    e = add_resp_header(e, "X-Request-Id", rid.clone())
+                    e = add_resp_header(e, "ETag", etag)
+                    let cc = res.header("Cache-Control") ?? "public, max-age=60"
+                    e = add_resp_header(e, "Cache-Control", cc)
+                    match res.header("Last-Modified") {
+                        .Some(v) => { e = add_resp_header(e, "Last-Modified", v) },
+                        .None => (),
+                    }
+                    req.apply_cors(mut e, cfg)
+                    return e
+                }
+            }
+        }
+        req.apply_cors(mut res, cfg)
+        res
+    }
+}
+
+priv fn append_security(resp: http.Response) -> http.Response {
+    harden_response(resp)
+}

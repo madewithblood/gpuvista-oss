@@ -1,0 +1,132 @@
+/// Utho public plans feed (no key).
+/// GET https://api.utho.com/v2/plans
+/// GPU plans are monthly whole-machine USD prices with no published GPU model;
+/// convert to hourly at 720 hours and leave the model key unknown.
+namespace gpuvista.adapters
+
+pub const UTHO_URL: str = "https://api.utho.com/v2/plans"
+
+priv fn utho_value_num(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        .Str { value } => {
+            let s = std.text.trim(value)
+            if s.len() == 0 { return Option<f64>.None }
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn utho_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => utho_value_num(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn utho_truthy_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => {
+            if v.is_null() { return Option<f64>.None }
+            match utho_value_num(v) {
+                .Some(x) => if v.is_str() || x != 0.0 { .Some(x) } else { Option<f64>.None },
+                .None => Option<f64>.None,
+            }
+        },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn utho_available(item: std.json.Value) -> bool {
+    match item.get_view("is_available") {
+        .Some(v) => match v {
+            .Bool { value } => value,
+            .Str { value } => std.text.upper(std.text.trim(value)).eq("YES"),
+            .Number { value } => std.text.upper(std.text.trim(value.text)).eq("YES"),
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn utho_avail_known(item: std.json.Value) -> bool {
+    match item.get_view("is_available") {
+        .Some(v) => match v {
+            .Null => false,
+            .Str { value } => value.len() > 0,
+            _ => true,
+        },
+        .None => false,
+    }
+}
+
+priv fn utho_item(item: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let slug_raw = json_text(item, "slug") ?? ""
+    if !std.text.lower(slug_raw).eq("gpu") { return }
+    let monthly = utho_num(item, "price") ?? 0.0
+    if !(monthly > 0.0) { return }
+    let per = gpuvista.domain.round_usd(monthly / 720.0)
+
+    let id_text = json_text(item, "id") ?? ""
+    let cpu_text = json_text(item, "cpu") ?? "None"
+    let cpu_val = utho_truthy_num(item, "cpu")
+    let vcpus: Option<u64> = match cpu_val {
+        .Some(c) => .Some(c.to_u64()),
+        .None => Option<u64>.None,
+    }
+    let ram_val = utho_truthy_num(item, "ram")
+    let ram_gb: Option<f64> = match ram_val {
+        .Some(r) => .Some(std.f64.round((r / 1024.0) * 100.0) / 100.0),
+        .None => Option<f64>.None,
+    }
+    let ram_whole: u64 = match ram_val {
+        .Some(r) => r.to_u64() / 1024,
+        .None => 0,
+    }
+    let storage = utho_truthy_num(item, "disk")
+    let bandwidth = utho_truthy_num(item, "bandwidth")
+
+    let sku = "utho-${id_text}"
+    let config = "Utho GPU plan ${id_text} (${cpu_text} vCPU / ${ram_whole} GB RAM)"
+    let avail = utho_available(item)
+    let known = utho_avail_known(item)
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = .None
+    o.gpu_count = 1
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(per)
+    o.vcpus = vcpus
+    o.ram_gb = ram_gb
+    o.storage_gb = storage
+    o.network_bandwidth_gbps = bandwidth
+    o.available_bool = .Some(avail)
+    o.availability_known = known
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn utho_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let plans = raw.get("plans") catch { _ => std.json.Value.Null }
+    if plans.is_array() {
+        for i in 0..plans.len() {
+            if plans.at_view(i) is .Some(it) {
+                utho_item(it, ctx, mut offers)
+            }
+        }
+    }
+    offers
+}
+
+pub fn utho_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(UTHO_URL, [])?
+    utho_parse(raw, ctx)
+}

@@ -1,0 +1,163 @@
+/// OpenRelay GPU offers from the public keyless JSON pricing feed.
+namespace gpuvista.adapters
+
+pub const openrelay_URL: str = "https://api.openrelay.inc/v1/public/pricing"
+
+priv fn openrelay_slug(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw)
+    let out = std.bytes.Bytes.new()
+    let pending_dash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alnum = (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+        if alnum {
+            if pending_dash && out.len() > 0 {
+                out.push_byte(45)
+            }
+            out.push_byte(b)
+            pending_dash = false
+        } else if out.len() > 0 {
+            pending_dash = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Currency-formatted number from a string or a JSON number.
+priv fn openrelay_parse_currency(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    let s = s.replace("$", "")
+    let s = s.replace(",", "")
+    let s = s.replace("USD", "")
+    let s = s.trim()
+    if s.len() == 0 {
+        return Option<f64>.None
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => Option<f64>.None,
+    }
+    match parsed {
+        .Some(v) => if std.f64.is_finite(v) { .Some(v) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn openrelay_num_val(v: std.json.Value) -> Option<f64> {
+    if v.is_number() {
+        if v.as_f64() is .Some(x) {
+            if std.f64.is_finite(x) {
+                return .Some(x)
+            }
+        }
+        return Option<f64>.None
+    }
+    if v.is_str() {
+        let s = v.as_str() ?? ""
+        return openrelay_parse_currency(s)
+    }
+    Option<f64>.None
+}
+
+priv fn openrelay_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(x) => openrelay_num_val(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn openrelay_vram_for(key: Option<str>) -> Option<f64> {
+    match key.clone() {
+        .Some(k) => {
+            for spec in gpuvista.domain.all_gpu_specs() {
+                if spec.key.eq(k) {
+                    return .Some(spec.memory_per_gpu_gb.to_f64())
+                }
+            }
+            Option<f64>.None
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn openrelay_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("gpu") {
+        .Some(rows) => {
+            for i in 0..rows.len() {
+                if rows.at_view(i) is .Some(item) {
+                    let name_opt = json_text(item, "name")
+                    let name = match name_opt {
+                        .Some(v) => v.trim().clone(),
+                        .None => "",
+                    }
+                    let uid_opt = json_text(item, "id")
+                    let uid_text = match uid_opt {
+                        .Some(v) => v,
+                        .None => "",
+                    }
+                    let sku = if uid_text.len() > 0 {
+                        "${ctx.slug}-${uid_text}"
+                    } else {
+                        let part = openrelay_slug(name)
+                        if part.len() > 0 {
+                            "${ctx.slug}-${part}"
+                        } else {
+                            "${ctx.slug}-row-${i}"
+                        }
+                    }
+                    let key = gpuvista.domain.gpu_key_for(name)
+                    let label = if name.len() > 0 {
+                        name.clone()
+                    } else if uid_text.len() > 0 {
+                        uid_text.clone()
+                    } else {
+                        "GPU ${i}"
+                    }
+                    let verified = openrelay_num(item, "verifiedCents")
+                    let mut_cents: Option<f64> = verified
+                    if mut_cents is .None || (mut_cents is .Some(v) && v <= 0.0) {
+                        mut_cents = openrelay_num(item, "communityCents")
+                    }
+                    let cents_opt = mut_cents
+                    let per = match cents_opt {
+                        .Some(c) => clean_price(.Some(c / 100.0)),
+                        .None => Option<f64>.None,
+                    }
+                    let vram_opt = openrelay_num(item, "vramGb")
+                    let vram: Option<f64> = match vram_opt {
+                        .Some(v) => Option<f64>.Some(v),
+                        .None => openrelay_vram_for(key.clone()),
+                    }
+                    let ff_opt = json_text(item, "formFactor")
+                    let ff = match ff_opt {
+                        .Some(s) => s,
+                        .None => "",
+                    }
+                    let config_label = if ff.len() > 0 {
+                        "${label} ${ff}"
+                    } else {
+                        label.clone()
+                    }
+                    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+                    o.gpu_model_key = key
+                    o.gpu_count = 1
+                    o.per_gpu_usd_h = per
+                    o.memory_per_gpu_gb = vram
+                    o.total_vram_gb = vram
+                    o.source = "api:${ctx.slug}"
+                    set_raw(mut o, item)
+                    offers.push(move o)
+                }
+            }
+        }
+        .None => ()
+    }
+    offers
+}
+
+pub fn openrelay_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(openrelay_URL, [])?
+    openrelay_parse(raw, ctx)
+}

@@ -1,0 +1,115 @@
+/// Lium public pricing feed (no key).
+/// GET https://lium.io/pricing.json
+/// Publishes reference and minimum USD per-GPU-hour prices plus live GPU counts.
+namespace gpuvista.adapters
+
+pub const LIUM_URL: str = "https://lium.io/pricing.json"
+
+priv fn lium_num(item: std.json.Value, key: str) -> Option<f64> {
+    match json_f64(item, key) {
+        .Some(x) => finite(x),
+        .None => match json_text(item, key) {
+            .Some(t) => {
+                let s = std.text.trim(t)
+                if s.len() == 0 { return Option<f64>.None }
+                let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+                finite(f)
+            },
+            .None => Option<f64>.None,
+        }
+    }
+}
+
+priv fn lium_first_text(item: std.json.Value, keys: [str]) -> str {
+    for k in keys {
+        let t = json_text(item, k) ?? ""
+        if t.len() > 0 { return t }
+    }
+    ""
+}
+
+priv fn lium_item(item: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let raw_name = lium_first_text(item, ["gpu_model", "model", "name"])
+    let .Some(key) = gpuvista.domain.gpu_key_for(raw_name) else { return }
+
+    let min_price = lium_num(item, "min_price_usd_per_gpu_hour")
+    let per_opt: Option<f64> = match min_price {
+        .Some(x) => Option<f64>.Some(x),
+        .None => lium_num(item, "reference_price_usd_per_gpu_hour"),
+    }
+    let .Some(per) = per_opt else { return }
+    if !(per > 0.0) { return }
+
+    let slug_raw = json_text(item, "slug") ?? ""
+    let slug_part = if slug_raw.len() > 0 { slug_raw } else { key.clone() }
+    let sku = "lium-${slug_part}"
+    let name = json_text(item, "name") ?? ""
+    let name_part = if name.len() > 0 { name } else { key.clone() }
+    let config = "1x ${name_part} (Lium)"
+
+    let vram: Option<f64> = match lium_num(item, "vram_gb") {
+        .Some(v) => if v != 0.0 { .Some(v) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+
+    let cap = lium_num(item, "available_gpus")
+    let avail_bool: Option<bool> = .None
+    let avail_known = false
+    let capacity: Option<u64> = .None
+    let stock: Option<str> = .None
+    if cap is .Some(c) {
+        avail_bool = .Some(c > 0.0)
+        avail_known = true
+        capacity = .Some(c.to_u64())
+        stock = .Some(if c > 0.0 { "in_stock" } else { "out_of_stock" })
+    }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = 1
+    o.per_gpu_usd_h = .Some(gpuvista.domain.round_usd(per))
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(per))
+    o.total_vram_gb = vram
+    o.available_bool = avail_bool
+    o.availability_known = avail_known
+    o.capacity_available = capacity
+    o.stock_label = stock
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn lium_collect(models: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    if models.is_array() {
+        for i in 0..models.len() {
+            if models.at_view(i) is .Some(it) {
+                lium_item(it, ctx, mut offers)
+            }
+        }
+    } else if models.is_object() {
+        match models {
+            .Object { keys, values } => {
+                let n = std.num.min<u64>(keys.len(), values.len())
+                for i in 0..n {
+                    lium_item(values.get(i).clone(), ctx, mut offers)
+                }
+            },
+            _ => ()
+        }
+    }
+}
+
+priv fn lium_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("models") {
+        .Some(models) => lium_collect(models, ctx, mut offers),
+        .None => ()
+    }
+    offers
+}
+
+pub fn lium_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(LIUM_URL, [])?
+    lium_parse(raw, ctx)
+}

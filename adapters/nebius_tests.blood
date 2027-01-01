@@ -1,0 +1,38 @@
+namespace gpuvista.adapters
+
+test "nebius parses spot items with unit-based pricing" {
+    let raw = std.json.Value.parse(r#"{"items":[{"productTitle":"Preemptible NVIDIA H100","computeInstance":{"platform":"gpu-h100","gpuCount":8},"skuId":"sku-h100-8","region":"eu-north1","price":{"unitTitle":"GPU hour","currency":"USD","value":1.85}},{"productTitle":"Preemptible NVIDIA L40S","computeInstance":{"platform":"l40s"},"skuId":"sku-l40s","region":"us-central1","price":{"unitTitle":"hour","currency":"EUR","value":1.2}},{"productTitle":"Preemptible NVIDIA H100","gpu_count":4,"skuId":"sku-h100-4","region":"us-east1","price":{"unitTitle":"hour","currency":"USD","value":4.0}}]}"#)?
+    let ctx = FetchCtx.new("Nebius", "nebius", "", "")
+    let offers = nebius_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].sku == "nebius-sku-h100-8-eu-north1"
+    assert offers[0].config_label == "Preemptible NVIDIA H100"
+    assert offers[0].gpu_count == 8
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 1.85
+    assert offers[0].total_usd_h == .None
+    assert offers[0].billing == .Spot
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 640.0
+    assert offers[0].datacenter_code == .Some("eu-north1")
+    assert offers[0].region_label == .Some("eu-north1")
+    assert offers[0].currency == "USD"
+    assert offers[0].source == "api:nebius"
+
+    assert offers[1].sku == "nebius-sku-l40s-us-central1"
+    assert offers[1].gpu_count == 1
+    assert offers[1].per_gpu_usd_h == .None
+    assert offers[1].currency == "EUR"
+    let .Some(k1) = offers[1].gpu_model_key else { return }
+    assert k1 == "l40s-48gb"
+
+    assert offers[2].sku == "nebius-sku-h100-4-us-east1"
+    assert offers[2].gpu_count == 4
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 1.0
+    assert offers[2].total_usd_h == .None
+    assert offers[0].raw_json.len() > 10
+}

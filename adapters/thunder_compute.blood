@@ -1,0 +1,139 @@
+/// Thunder Compute public pricing map (keyless; keys may carry an _xN GPU-count suffix).
+namespace gpuvista.adapters
+
+pub const THUNDER_COMPUTE_URL: str = "https://api.thundercompute.com:8443/v2/pricing"
+
+priv fn thunder_num_value(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(x) => finite(x),
+        .None => match v.as_str_view() {
+            .Some(s) => {
+                let cleaned = std.text.trim(s).replace("$", "").replace(",", "").replace("USD", "")
+                let trimmed = std.text.trim(cleaned)
+                if trimmed.len() == 0 { return .None }
+                let f = std.num.parse_f64(trimmed) catch { _ => return .None }
+                finite(f)
+            }
+            .None => Option<f64>.None,
+        },
+    }
+}
+
+priv fn thunder_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn thunder_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn thunder_split_suffix(spec: str) -> (str, u64) {
+    let n = spec.len()
+    for i in 0..n {
+        if i + 2 >= n { continue }
+        if spec.byte(i) != 95 { continue }
+        let x = spec.byte(i + 1)
+        if x != 120 && x != 88 { continue }
+        let at = i + 2
+        let digit_start = at
+        while at < n && thunder_is_digit(spec.byte(at)) { at += 1 }
+        if at == digit_start { continue }
+        let tail_start = at
+        while at < n && thunder_is_space(spec.byte(at)) { at += 1 }
+        if at != n { continue }
+        let digits = spec[digit_start..tail_start]
+        let count = std.num.parse_u64(digits) catch { _ => 1 }
+        let normalized = if count >= 1 { count } else { 1 }
+        return (spec[0..i].clone(), normalized)
+    }
+    (spec.clone(), 1)
+}
+
+priv fn thunder_vram_for(key: Option<str>) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn thunder_parse_spec(
+    spec: str,
+    raw_value: std.json.Value,
+    ctx: FetchCtx,
+    mut offers: Vec<gpuvista.domain.Offer>,
+) {
+    let (base, gpu_count) = thunder_split_suffix(spec)
+    let key = gpuvista.domain.gpu_key_for(base)
+    if key is .None { return }
+    let total_raw = thunder_num_value(raw_value.clone())
+    let total_clean: Option<f64> = match total_raw {
+        .Some(t) => if t > 0.0 { .Some(t) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+    let per_candidate = per_gpu(total_clean, gpu_count)
+    let per: Option<f64> = match per_candidate {
+        .Some(p) => if p > 0.0 && p <= 1000.0 { .Some(p) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+    let total: Option<f64> = match per {
+        .Some(_) => total_clean,
+        .None => Option<f64>.None,
+    }
+    let vram = thunder_vram_for(key.clone())
+    let total_vram: Option<f64> = match vram {
+        .Some(v) => .Some(v * gpu_count.to_f64()),
+        .None => Option<f64>.None,
+    }
+
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push(spec.clone(), raw_value.clone())
+    let item = ob.finish()
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, "${ctx.slug}-${spec}", spec.clone())
+    o.gpu_model_key = key.clone()
+    o.gpu_count = gpu_count
+    o.per_gpu_usd_h = per
+    o.total_usd_h = total
+    o.currency = "USD"
+    o.billing = .OnDemand
+    o.memory_per_gpu_gb = vram
+    o.total_vram_gb = total_vram
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn thunder_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_object() { return offers }
+    let pricing: std.json.Value = match raw.get_view("pricing") {
+        .Some(p) => if p.is_object() && p.len() > 0 { p.to_owned() } else { std.json.Value.Null },
+        .None => std.json.Value.Null,
+    }
+    if !pricing.is_object() { return offers }
+    match pricing {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let spec = keys[i].clone()
+                let raw_value = values[i].clone()
+                thunder_parse_spec(spec, raw_value, ctx, mut offers)
+            }
+        }
+        _ => ()
+    }
+    offers
+}
+
+pub fn thunder_compute_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(THUNDER_COMPUTE_URL, [])?
+    thunder_parse(raw, ctx)
+}

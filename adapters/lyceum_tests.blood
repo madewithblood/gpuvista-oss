@@ -1,0 +1,45 @@
+namespace gpuvista.adapters
+
+test "lyceum parses live instances and availability flags" {
+    let raw = std.json.Value.parse(r#"{"gpu_instances":[{"gpu_type":"NVIDIA H100","type":"gpu.h100","gpu_count":4,"price_per_hour":11.6,"gpu_memory_gb":80,"cpu_cores":24,"memory_gb":240,"available":true},{"name":"NVIDIA L4","gpus":2,"price_per_hour":1.36,"available":"false"},{"gpu_type":"NVIDIA L4","price_per_hour":0,"available":true}]}"#)?
+    let ctx = FetchCtx.new("Lyceum", "lyceum", "", "")
+    let offers = lyceum_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "lyceum-gpu-h100-nvidia-h100"
+    assert offers[0].config_label == "NVIDIA H100"
+    assert offers[0].gpu_count == 4
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.9
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 11.6
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 80.0
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 320.0
+    let .Some(vc0) = offers[0].vcpus else { return }
+    assert vc0 == 24
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 240.0
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("available")
+    assert offers[0].source == "api:lyceum"
+
+    assert offers[1].sku == "lyceum-nvidia-l4"
+    assert offers[1].config_label == "NVIDIA L4"
+    assert offers[1].gpu_count == 2
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.68
+    let .Some(k1) = offers[1].gpu_model_key else { return }
+    assert k1 == "l4-24gb"
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    assert mem1 == 24.0
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    assert vram1 == 48.0
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].availability_known == true
+    assert offers[1].stock_label == .Some("unavailable")
+    assert offers[0].raw_json.len() > 10
+}

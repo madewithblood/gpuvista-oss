@@ -1,0 +1,78 @@
+/// Hyperstack pricebook (bare JSON array; value is USD per GPU-hour).
+/// Auth: api_key request header (no Bearer prefix). Availability is unknown here.
+namespace gpuvista.adapters
+
+pub const HYPERSTACK_URL: str = "https://infrahub-api.nexgencloud.com/v1/pricebook"
+
+priv fn hyperstack_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match json_f64(v, key) {
+        .Some(x) => finite(x),
+        .None => match json_text(v, key) {
+            .Some(t) => {
+                let s = std.text.trim(t)
+                if s.len() == 0 { return Option<f64>.None }
+                let f: f64 = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+                finite(f)
+            }
+            .None => Option<f64>.None,
+        },
+    }
+}
+
+priv fn hyperstack_vram_for(key: str) -> Option<f64> {
+    for spec in gpuvista.domain.all_gpu_specs() {
+        if spec.key == key {
+            return .Some(spec.memory_per_gpu_gb.to_f64())
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn hyperstack_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_array() { return offers }
+    for i in 0..raw.len() {
+        if raw.at_view(i) is .Some(item) {
+            if !item.is_object() { continue }
+            let name_text = json_text(item, "name") ?? ""
+            let id_text = json_text(item, "id") ?? ""
+            let name = if name_text.len() > 0 { name_text } else { id_text.clone() }
+            let gkey = gpuvista.domain.gpu_key_for(name)
+            let .Some(key) = gkey else { continue }
+            let sku = if id_text.len() > 0 {
+                id_text
+            } else if name.len() > 0 {
+                name.clone()
+            } else {
+                "row-${i}"
+            }
+            let per_gpu = clean_price(hyperstack_f64(item, "value"))
+            let mem = hyperstack_vram_for(key)
+
+            let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, name)
+            o.gpu_model_key = .Some(key)
+            o.gpu_count = 1
+            o.per_gpu_usd_h = per_gpu
+            o.total_usd_h = per_gpu
+            o.currency = "USD"
+            o.memory_per_gpu_gb = mem
+            o.total_vram_gb = mem
+            o.available_bool = .None
+            o.availability_known = false
+            o.source = "api:${ctx.slug}"
+            set_raw(mut o, item)
+            offers.push(move o)
+        }
+    }
+    offers
+}
+
+pub fn hyperstack_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    if ctx.api_key.len() == 0 {
+        fail .MissingKey { env: "HYPERSTACK_API_KEY" }
+    }
+    let key_header = ctx.api_key.clone()
+    let headers: [(str, str)] = [("api_key", key_header)]
+    let raw = get_json(HYPERSTACK_URL, headers)?
+    hyperstack_parse(raw, ctx)
+}

@@ -1,0 +1,30 @@
+namespace gpuvista.adapters
+
+test "cloudrift parses offers with availability and fallback list price" {
+    let raw = std.json.Value.parse(r#"{"provider":"CloudRift","currency":"USD","billing":"per second","offers":[{"gpu_model":"NVIDIA L40S 48GB","manufacturer":"NVIDIA","vram_gb":48,"datacenter":"ap-east-tw-kn-2","country":"TW","city":"New Taipei","price_per_gpu_hour":0.65,"available_price_per_gpu_hour":0.70,"gpu_counts":[1,2,4],"launchable_now":true,"max_gpus_launchable_now":8,"vcpu_per_gpu":8,"ram_gb_per_gpu":64,"disk_gb_per_gpu":128,"rent_url":"https://example.test/rent/l40s"},{"gpu_model":"AMD MI350X","manufacturer":"AMD","vram_gb":288,"datacenter":"eu-central-it-gv-1","country":"IT","city":"Trebaseleghe","price_per_gpu_hour":4.0,"available_price_per_gpu_hour":null,"gpu_counts":[1],"launchable_now":false,"max_gpus_launchable_now":0},{"gpu_model":"Unknown GPU","vram_gb":16,"price_per_gpu_hour":1.0}]}"#)?
+    let ctx = FetchCtx.new("CloudRift", "cloudrift", "", "")
+    let offers = cloudrift_parse(raw, ctx)
+    assert offers.len() == 1
+    assert offers[0].sku == "cloudrift:nvidia-l40s-48gb:ap-east-tw-kn-2"
+    assert offers[0].gpu_model_key == .Some("l40s-48gb")
+    let .Some(per) = offers[0].per_gpu_usd_h else { return }
+    assert per == 0.70
+    assert offers[0].gpu_count == 1
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("launchable")
+    let .Some(cap) = offers[0].capacity_available else { return }
+    assert cap == 8
+    let .Some(vc) = offers[0].vcpus else { return }
+    assert vc == 8
+    let .Some(ram) = offers[0].ram_gb else { return }
+    assert ram == 64.0
+    let .Some(disk) = offers[0].storage_gb else { return }
+    assert disk == 128.0
+    let .Some(vr) = offers[0].memory_per_gpu_gb else { return }
+    assert vr == 48.0
+    assert offers[0].country_code == .Some("TW")
+    assert offers[0].datacenter_code == .Some("cloudrift:ap-east-tw-kn-2")
+    assert offers[0].offer_url == .Some("https://example.test/rent/l40s")
+    assert offers[0].source == "api:cloudrift"
+}

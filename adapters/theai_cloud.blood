@@ -1,0 +1,261 @@
+/// TheAI Cloud GPU pricing feed (keyless, prices per GPU-hour; reserved terms).
+namespace gpuvista.adapters
+
+pub const THEAI_CLOUD_URL: str = "https://cloud.theai.com/api/v1/pricing"
+
+priv fn theai_simple_slug(value: str) -> str {
+    let lower = std.text.lower(value)
+    let out = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            if pending && out.len() > 0 { out.push("-") }
+            pending = false
+            out.push(lower[i..i + 1])
+        } else if out.len() > 0 {
+            pending = true
+        }
+    }
+    out
+}
+
+priv fn theai_value_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => Option<str>.None,
+    }
+}
+
+priv fn theai_num_at(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => {
+            match v.as_f64() {
+                .Some(x) => finite(x),
+                .None => match v.as_str_view() {
+                    .Some(s) => {
+                        let cleaned = std.text.trim(s).replace("$", "").replace(",", "").replace("USD", "")
+                        let trimmed = std.text.trim(cleaned)
+                        if trimmed.len() == 0 { return .None }
+                        let f = std.num.parse_f64(trimmed) catch { _ => return .None }
+                        finite(f)
+                    }
+                    .None => Option<f64>.None,
+                },
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn theai_first_text(item: std.json.Value, keys: [str]) -> Option<str> {
+    for k in keys {
+        match json_text(item, k) {
+            .Some(t) => if t.len() > 0 { return .Some(t) },
+            .None => ()
+        }
+    }
+    .None
+}
+
+priv fn theai_sold_out(low: str) -> bool {
+    low.eq("sold_out") || low.eq("sold out") || low.eq("unavailable") || low.eq("out_of_stock")
+}
+
+priv fn theai_availability(item: std.json.Value) -> (Option<bool>, bool, Option<str>) {
+    match item.get_view("availability") {
+        .None => (Option<bool>.None, false, Option<str>.None),
+        .Some(av) => {
+            if av.is_null() { return (Option<bool>.None, false, Option<str>.None) }
+            match av.as_bool() {
+                .Some(b) => return (.Some(b), true, .Some(if b { "in stock" } else { "sold out" })),
+                .None => ()
+            }
+            if av.is_object() {
+                let status = theai_first_text(av, ["status", "state", "availability"]) ?? ""
+                let low = std.text.lower(status)
+                let stock: Option<str> = if status.len() > 0 { .Some(status) } else { .Some("None") }
+                return (.Some(!theai_sold_out(low)), true, stock)
+            }
+            let text = theai_value_text(av) ?? ""
+            let low = std.text.lower(text)
+            (.Some(!theai_sold_out(low)), true, .Some(text))
+        }
+    }
+}
+
+priv fn theai_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * count.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn theai_push_offer(
+    mut offers: Vec<gpuvista.domain.Offer>,
+    ctx: FetchCtx,
+    item: std.json.Value,
+    sku: str,
+    label: str,
+    raw_rate: Option<f64>,
+    billing: gpuvista.domain.Billing,
+    key: Option<str>,
+    gpu_count: u64,
+    vram: Option<f64>,
+    region_name: Option<str>,
+    country: Option<str>,
+    available: Option<bool>,
+    known: bool,
+    stock: Option<str>,
+    currency: str,
+) {
+    let per = clean_price(raw_rate)
+    let total: Option<f64> = match per {
+        .Some(p) => .Some(gpuvista.domain.round_usd(p * gpu_count.to_f64())),
+        .None => Option<f64>.None,
+    }
+    let total_vram: Option<f64> = match vram {
+        .Some(v) => .Some(v * gpu_count.to_f64()),
+        .None => Option<f64>.None,
+    }
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, label)
+    o.gpu_model_key = key.clone()
+    o.gpu_count = gpu_count
+    o.per_gpu_usd_h = per
+    o.total_usd_h = total
+    o.currency = currency.clone()
+    o.billing = billing
+    o.memory_per_gpu_gb = vram
+    o.total_vram_gb = total_vram
+    o.region_label = region_name.clone()
+    o.country_code = country.clone()
+    o.available_bool = available
+    o.availability_known = known
+    o.stock_label = stock.clone()
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn theai_emit_reserved(
+    mut offers: Vec<gpuvista.domain.Offer>,
+    ctx: FetchCtx,
+    item: std.json.Value,
+    ctx_currency: str,
+    base: str,
+    label_base: str,
+    key: Option<str>,
+    gpu_count: u64,
+    vram: Option<f64>,
+    region_name: Option<str>,
+    country: Option<str>,
+    available: Option<bool>,
+    known: bool,
+    stock: Option<str>,
+    term: std.json.Value,
+) -> bool {
+    let months = theai_num_at(term, "term_months")
+    let rate = theai_num_at(term, "price")
+    let .Some(months_f) = months else { return false }
+    let .Some(rate_f) = rate else { return false }
+    let months_n: u64 = if months_f >= 0.0 && months_f < 1_000_000_000.0 { months_f.to_u64() } else { 0 }
+    let sku = "${ctx.slug}-${base}-${months_n}mo"
+    let label = "${label_base} ${months_n}mo reserved"
+    theai_push_offer(mut offers, ctx, item, sku, label, .Some(rate_f), .Reserved, key, gpu_count, vram, region_name, country, available, known, stock, ctx_currency)
+    true
+}
+
+priv fn theai_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_object() { return offers }
+    let currency_raw = json_text(raw, "currency") ?? ""
+    let currency = if currency_raw.len() > 0 { currency_raw } else { "USD" }
+    let rows_opt = raw.get_view("offerings")
+    let .Some(rows) = rows_opt else { return offers }
+    if !rows.is_array() || rows.len() == 0 { return offers }
+
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(item) {
+            if !item.is_object() { continue }
+            let gpu = (json_text(item, "gpu") ?? "").trim()
+            let base_raw = (json_text(item, "sku") ?? "").trim()
+            let base_candidate = if base_raw.len() > 0 { base_raw } else { theai_simple_slug(gpu) }
+            let base = if base_candidate.len() > 0 { base_candidate } else { "row-${i}" }
+            let key = gpuvista.domain.gpu_key_for(gpu)
+            let count = theai_num_at(item, "gpus_per_node")
+            let gpu_count = gpu_count_or_one(count)
+            let (available, known, stock) = theai_availability(item)
+
+            let vram_pub: Option<f64> = match theai_num_at(item, "vramGb") {
+                .Some(v) => .Some(v),
+                .None => match theai_num_at(item, "vram") {
+                    .Some(v) => .Some(v),
+                    .None => theai_num_at(item, "memoryPerGpuGb"),
+                },
+            }
+            let vram: Option<f64> = match vram_pub {
+                .Some(v) => .Some(v),
+                .None => theai_vram_for(key.clone(), 1),
+            }
+            let region_name = theai_first_text(item, ["region", "datacenter", "location"])
+            let country = theai_first_text(item, ["countryCode", "country"])
+
+            let label_base = if gpu.len() > 0 { gpu.clone() } else { base.clone() }
+            let prices: std.json.Value = match item.get_view("prices") {
+                .Some(p) => if p.is_object() { p.to_owned() } else { std.json.Value.Null },
+                .None => std.json.Value.Null,
+            }
+            let emitted = false
+
+            if prices.is_object() {
+                if prices.get_view("on_demand") is .Some(od) && od.is_object() {
+                    let rate = theai_num_at(od, "price")
+                    let status = std.text.lower(json_text(od, "status") ?? "")
+                    if rate is .Some(_) && !status.eq("planned") {
+                        let sku = "${ctx.slug}-${base}"
+                        theai_push_offer(mut offers, ctx, item, sku, label_base.clone(), rate, .OnDemand, key.clone(), gpu_count, vram, region_name.clone(), country.clone(), available, known, stock.clone(), currency.clone())
+                        emitted = true
+                    }
+                }
+                if prices.get_view("reserved") is .Some(res) {
+                    if res.is_object() {
+                        let term_clone = res.to_owned()
+                        if theai_emit_reserved(mut offers, ctx, item, currency.clone(), base.clone(), label_base.clone(), key.clone(), gpu_count, vram, region_name.clone(), country.clone(), available, known, stock.clone(), term_clone) {
+                            emitted = true
+                        }
+                    } else if res.is_array() {
+                        for j in 0..res.len() {
+                            if res.at_view(j) is .Some(term) {
+                                if !term.is_object() { continue }
+                                if theai_emit_reserved(mut offers, ctx, item, currency.clone(), base.clone(), label_base.clone(), key.clone(), gpu_count, vram, region_name.clone(), country.clone(), available, known, stock.clone(), term.to_owned()) {
+                                    emitted = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !emitted {
+                let sku = "${ctx.slug}-${base}-unknown"
+                theai_push_offer(mut offers, ctx, item, sku, label_base.clone(), Option<f64>.None, .OnDemand, key.clone(), gpu_count, vram, region_name.clone(), country.clone(), available, known, stock.clone(), currency.clone())
+            }
+        }
+    }
+    offers
+}
+
+pub fn theai_cloud_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(THEAI_CLOUD_URL, [])?
+    theai_parse(raw, ctx)
+}

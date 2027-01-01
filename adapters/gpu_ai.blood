@@ -1,0 +1,201 @@
+/// GPU.ai public catalogue (cursor-paginated pricing list).
+namespace gpuvista.adapters
+
+pub const GPU_AI_PRICING_URL: str = "https://api.gpu.ai/v1/pricing"
+pub const GPU_AI_MAX_PAGES: u64 = 100
+
+priv fn gpu_ai_val_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => .None,
+    }
+}
+
+priv fn gpu_ai_val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f: f64 = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 { return Option<f64>.None }
+            let f: f64 = std.num.parse_f64(t) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn gpu_ai_key_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => gpu_ai_val_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn gpu_ai_val_number(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(f) => finite(f),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn gpu_ai_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let c: u64 = if count < 1 { 1 } else { count }
+    for spec in gpuvista.domain.all_gpu_specs() {
+        if spec.key == k {
+            let per = spec.memory_per_gpu_gb.to_f64()
+            return .Some(per * c.to_f64())
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn gpu_ai_billing(item: std.json.Value) -> gpuvista.domain.Billing {
+    let tier: str = match json_text(item, "tier") { .Some(s) => s, .None => "on_demand" }
+    let t = std.text.lower(tier)
+    if t.eq("spot") {
+        .Spot
+    } else if t.eq("reserved") {
+        .Reserved
+    } else if t.eq("custom") {
+        .Custom
+    } else {
+        .OnDemand
+    }
+}
+
+priv fn gpu_ai_parse_item(item: std.json.Value, ctx: FetchCtx) -> Option<gpuvista.domain.Offer> {
+    let oid = match json_text(item, "offering_id") {
+        .Some(s) => s,
+        .None => return Option<gpuvista.domain.Offer>.None
+    }
+    if oid.len() == 0 {
+        return Option<gpuvista.domain.Offer>.None
+    }
+    let sku = "${ctx.slug}:${oid}"
+
+    let gpu_type: str = match json_text(item, "gpu_type") { .Some(s) => s, .None => "" }
+    let key = gpuvista.domain.gpu_key_for(gpu_type)
+    let gpus: u64 = match gpu_ai_key_f64(item, "gpu_count") {
+        .Some(f) => if f >= 1.0 { f.to_u64() } else { 1 },
+        .None => 1
+    }
+    let whole = gpu_ai_key_f64(item, "price_per_hour")
+    let per_gpu: Option<f64> = match whole {
+        .Some(w) => clean_price(.Some(w / gpus.to_f64())),
+        .None => Option<f64>.None
+    }
+
+    let capacity: Option<u64> = match item.get_view("available") {
+        .Some(av) => match gpu_ai_val_number(av) {
+            .Some(f) => .Some(f.to_u64()),
+            .None => Option<u64>.None
+        },
+        .None => Option<u64>.None
+    }
+    let stock: Option<str> = match capacity {
+        .Some(c) => .Some(if c > 0 { "available" } else { "out of stock" }),
+        .None => Option<str>.None
+    }
+    let available: Option<bool> = match capacity {
+        .Some(c) => .Some(c > 0),
+        .None => Option<bool>.None
+    }
+    let known: bool = capacity.is_some()
+
+    let total_vram = gpu_ai_vram_for(key.clone(), gpus)
+    let vcpus: Option<u64> = match gpu_ai_key_f64(item, "cpu_cores") {
+        .Some(v) => .Some(v.to_u64()),
+        .None => Option<u64>.None
+    }
+    let ram = gpu_ai_key_f64(item, "ram_gb")
+    let storage = gpu_ai_key_f64(item, "storage_gb")
+    let region_val: Option<str> = json_text(item, "region")
+    let region_txt: str = match region_val.clone() {
+        .Some(s) => s,
+        .None => ""
+    }
+    let gpu_label: str = if gpu_type.len() > 0 { gpu_type } else { "GPU" }
+    let config_label = std.text.trim("${gpu_label} x${gpus} ${region_txt}")
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+    o.gpu_model_key = key
+    o.gpu_count = gpus
+    o.per_gpu_usd_h = per_gpu
+    o.total_usd_h = whole
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.billing = gpu_ai_billing(item)
+    o.vcpus = vcpus
+    o.ram_gb = ram
+    o.storage_gb = storage
+    o.total_vram_gb = total_vram
+    o.datacenter_code = region_val.clone()
+    o.region_label = region_val
+    o.available_bool = available
+    o.availability_known = known
+    o.capacity_available = capacity
+    o.stock_label = stock
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    .Some(o)
+}
+
+priv fn gpu_ai_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let rows = match raw.get_view("data") {
+        .Some(v) => v,
+        .None => return offers
+    }
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(item) {
+            if item.is_object() {
+                match gpu_ai_parse_item(item, ctx) {
+                    .Some(o) => offers.push(move o),
+                    .None => ()
+                }
+            }
+        }
+    }
+    offers
+}
+
+pub fn gpu_ai_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen = Set.new<str>()
+    let cursor: str = ""
+    let pages: u64 = 0
+    loop {
+        if pages >= GPU_AI_MAX_PAGES { break }
+        let page_url: str = if cursor.len() > 0 {
+            let built = ""
+            std.url.push_with_query(mut built, GPU_AI_PRICING_URL, "cursor", cursor, .Percent)
+            built
+        } else {
+            GPU_AI_PRICING_URL.clone()
+        }
+        let raw = get_json(page_url, [])?
+        let page_offers = gpu_ai_parse(raw, ctx)
+        for o in move page_offers {
+            offers.push(move o)
+        }
+        let next_cursor: Option<str> = json_text(raw, "next_cursor")
+        match next_cursor {
+            .Some(next) => {
+                if next.len() == 0 { break }
+                if seen.contains(next.clone()) { break }
+                let added = seen.insert(next.clone())
+                let _ = added
+                cursor = next
+            }
+            .None => break
+        }
+        pages = pages + 1
+    }
+    offers
+}

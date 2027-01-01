@@ -1,0 +1,268 @@
+/// Spheron GPU marketplace offers from the public keyless JSON feed.
+namespace gpuvista.adapters
+
+pub const spheron_URL: str = "https://app.spheron.ai/api/gpu-offers"
+
+priv fn spheron_slug(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw)
+    let out = std.bytes.Bytes.new()
+    let pending_dash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alnum = (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+        if alnum {
+            if pending_dash && out.len() > 0 {
+                out.push_byte(45)
+            }
+            out.push_byte(b)
+            pending_dash = false
+        } else if out.len() > 0 {
+            pending_dash = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn spheron_parse_currency(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    let s = s.replace("$", "")
+    let s = s.replace(",", "")
+    let s = s.replace("USD", "")
+    let s = s.trim()
+    if s.len() == 0 {
+        return Option<f64>.None
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => Option<f64>.None,
+    }
+    match parsed {
+        .Some(v) => if std.f64.is_finite(v) { .Some(v) } else { Option<f64>.None },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn spheron_num_val(v: std.json.Value) -> Option<f64> {
+    if v.is_number() {
+        if v.as_f64() is .Some(x) {
+            if std.f64.is_finite(x) {
+                return .Some(x)
+            }
+        }
+        return Option<f64>.None
+    }
+    if v.is_str() {
+        let s = v.as_str() ?? ""
+        return spheron_parse_currency(s)
+    }
+    Option<f64>.None
+}
+
+priv fn spheron_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(x) => spheron_num_val(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn spheron_first_text(item: std.json.Value, names: [str]) -> Option<str> {
+    for name in names {
+        match item.get_view(name) {
+            .Some(v) => {
+                if v.is_null() {
+                    continue
+                }
+                match json_text(item, name) {
+                    .Some(s) => {
+                        if s.len() > 0 {
+                            return .Some(s)
+                        }
+                    }
+                    .None => ()
+                }
+            }
+            .None => ()
+        }
+    }
+    Option<str>.None
+}
+
+priv fn spheron_first_num(item: std.json.Value, names: [str]) -> Option<f64> {
+    for name in names {
+        match item.get_view(name) {
+            .Some(v) => {
+                if v.is_null() {
+                    continue
+                }
+                if v.is_str() {
+                    let s = v.as_str() ?? ""
+                    if s.len() == 0 {
+                        continue
+                    }
+                }
+                return spheron_num_val(v)
+            }
+            .None => ()
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn spheron_vram_for(key: Option<str>) -> Option<f64> {
+    match key.clone() {
+        .Some(k) => {
+            for spec in gpuvista.domain.all_gpu_specs() {
+                if spec.key.eq(k) {
+                    return .Some(spec.memory_per_gpu_gb.to_f64())
+                }
+            }
+            Option<f64>.None
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn spheron_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("data") {
+        .Some(rows) => {
+            for i in 0..rows.len() {
+                if rows.at_view(i) is .Some(item) {
+                    let gpu_type_raw = json_text(item, "gpuType") ?? ""
+                    let gpu_type = gpu_type_raw.trim().clone()
+                    let display_raw = json_text(item, "displayName") ?? ""
+                    let display = display_raw.trim().clone()
+                    let key_input = if display.len() > 0 { display.clone() } else { gpu_type.clone() }
+                    let key = gpuvista.domain.gpu_key_for(key_input)
+
+                    let uid_opt = spheron_first_text(item, ["id", "offerId", "offerID", "offer_id"])
+                    let sku = match uid_opt {
+                        .Some(uid) => "${ctx.slug}-${uid}",
+                        .None => {
+                            let joined = ""
+                            let base = if gpu_type.len() > 0 { gpu_type.clone() } else { display.clone() }
+                            if base.len() > 0 {
+                                joined.push(base)
+                            }
+                            for field in ["provider", "providerName", "region", "datacenter", "location", "country", "instanceType", "cpuModel"] {
+                                match json_text(item, field) {
+                                    .Some(v) => {
+                                        if v.len() > 0 {
+                                            if joined.len() > 0 {
+                                                joined.push("-")
+                                            }
+                                            joined.push(v)
+                                        }
+                                    }
+                                    .None => ()
+                                }
+                            }
+                            let part = spheron_slug(joined)
+                            if part.len() > 0 {
+                                "${ctx.slug}-${part}"
+                            } else {
+                                "${ctx.slug}-row-${i}"
+                            }
+                        }
+                    }
+
+                    let mut_price: Option<f64> = spheron_num(item, "lowestPrice")
+                    let mut_is_spot = false
+                    if mut_price is .None {
+                        mut_price = spheron_num(item, "price")
+                    }
+                    if mut_price is .None {
+                        mut_price = spheron_num(item, "spot_price")
+                        if mut_price is .Some(_) {
+                            mut_is_spot = true
+                        }
+                    }
+                    let per = clean_price(mut_price)
+                    let billing_basis: gpuvista.domain.Billing = if mut_is_spot {
+                        gpuvista.domain.Billing.Spot
+                    } else {
+                        gpuvista.domain.Billing.OnDemand
+                    }
+
+                    let count_opt = spheron_first_num(item, ["gpuCount", "gpu_count", "numGpus", "gpus"])
+                    let gpu_count: u64 = match count_opt {
+                        .Some(c) => if c >= 1.0 { c.to_u64() } else { 1 },
+                        .None => 1,
+                    }
+
+                    let vram_opt = spheron_first_num(item, ["vramGb", "vram", "memoryGb"])
+                    let vram: Option<f64> = match vram_opt {
+                        .Some(v) => Option<f64>.Some(v),
+                        .None => spheron_vram_for(key.clone()),
+                    }
+                    let total_vram: Option<f64> = match vram {
+                        .Some(v) => Option<f64>.Some(v * gpu_count.to_f64()),
+                        .None => Option<f64>.None,
+                    }
+
+                    let total_opt = spheron_num(item, "totalAvailable")
+                    let available: Option<bool> = Option<bool>.None
+                    let known = false
+                    let capacity: Option<u64> = Option<u64>.None
+                    let stock: Option<str> = Option<str>.None
+                    match total_opt {
+                        .Some(t) => {
+                            available = .Some(t > 0.0)
+                            known = true
+                            if t >= 0.0 {
+                                capacity = .Some(t.to_u64())
+                            }
+                            stock = if t > 0.0 {
+                                .Some("in stock")
+                            } else {
+                                .Some("sold out")
+                            }
+                        }
+                        .None => ()
+                    }
+                    match spheron_first_text(item, ["availability", "status"]) {
+                        .Some(s) => {
+                            stock = .Some(s)
+                        }
+                        .None => ()
+                    }
+
+                    let region_opt = spheron_first_text(item, ["region", "datacenter", "location"])
+                    let country_opt = spheron_first_text(item, ["countryCode", "country"])
+
+                    let config_label = if display.len() > 0 {
+                        display.clone()
+                    } else if gpu_type.len() > 0 {
+                        gpu_type.clone()
+                    } else {
+                        "GPU ${i}"
+                    }
+                    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+                    o.gpu_model_key = key
+                    o.gpu_count = gpu_count
+                    o.per_gpu_usd_h = per
+                    o.billing = billing_basis
+                    o.memory_per_gpu_gb = vram
+                    o.total_vram_gb = total_vram
+                    o.region_label = region_opt
+                    o.country_code = country_opt
+                    o.available_bool = available
+                    o.availability_known = known
+                    o.stock_label = stock
+                    o.capacity_available = capacity
+                    o.source = "api:${ctx.slug}"
+                    set_raw(mut o, item)
+                    offers.push(move o)
+                }
+            }
+        }
+        .None => ()
+    }
+    offers
+}
+
+pub fn spheron_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(spheron_URL, [])?
+    spheron_parse(raw, ctx)
+}

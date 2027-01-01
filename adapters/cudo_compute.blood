@@ -1,0 +1,273 @@
+/// CUDO Compute machine-type catalogue with live free capacity.
+namespace gpuvista.adapters
+
+pub const CUDO_COMPUTE_URL: str = "https://rest.compute.cudo.org/v1/machines-types"
+
+priv fn cudo_compute_value_f64(v: std.json.Value) -> Option<f64> {
+    let parsed: Option<f64> = match v {
+        .Number { value } => try { .Some(std.json.decode<f64>(value.text)?) } catch { _ => Option<f64>.None },
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 {
+                Option<f64>.None
+            } else {
+                try { .Some(std.num.parse_f64(t)?) } catch { _ => Option<f64>.None }
+            }
+        }
+        _ => Option<f64>.None,
+    }
+    match parsed {
+        .Some(n) => finite(n),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn cudo_compute_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => cudo_compute_value_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn cudo_compute_nested_f64(v: std.json.Value, outer: str, inner: str) -> Option<f64> {
+    match v.get_view(outer) {
+        .Some(x) => match x.get_view(inner) {
+            .Some(y) => cudo_compute_value_f64(y),
+            .None => Option<f64>.None,
+        },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn cudo_compute_first_text(v: std.json.Value, keys: [str]) -> Option<str> {
+    for key in keys {
+        if json_text(v, key) is .Some(s) {
+            if s.len() > 0 {
+                return .Some(s)
+            }
+        }
+    }
+    Option<str>.None
+}
+
+priv fn cudo_compute_positive_int(x: Option<f64>) -> Option<u64> {
+    match x {
+        .Some(f) => if f >= 1.0 { .Some(f.to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn cudo_compute_capacity(x: Option<f64>) -> Option<u64> {
+    match x {
+        .Some(f) => if f >= 0.0 { .Some(f.to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn cudo_compute_round4(v: f64) -> f64 {
+    let scaled = v * 10000.0
+    let bumped = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t: i64 = bumped.to_i64()
+    t.to_f64() / 10000.0
+}
+
+priv fn cudo_compute_per_gpu(total: Option<f64>, gpus: u64) -> Option<f64> {
+    let .Some(t) = total else { return Option<f64>.None }
+    if t <= 0.0 || gpus < 1 {
+        return Option<f64>.None
+    }
+    let per = cudo_compute_round4(t / gpus.to_f64())
+    if per > 0.0 && per <= 1000.0 { .Some(per) } else { Option<f64>.None }
+}
+
+priv fn cudo_compute_part(value: str) -> str {
+    let s = std.text.lower(value)
+    let out = ""
+    let pending_dash = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let allowed = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if allowed {
+            if pending_dash && out.len() > 0 {
+                out.push("-")
+            }
+            pending_dash = false
+            out.push(s[i..i + 1])
+        } else {
+            pending_dash = true
+        }
+    }
+    out
+}
+
+priv fn cudo_compute_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let dash = std.text.rfind(k, "-") catch { _ => return Option<f64>.None }
+    if dash + 1 >= k.len() {
+        return Option<f64>.None
+    }
+    let tail = k[dash + 1 .. k.len()]
+    if !std.text.ends_with(tail, "gb") {
+        return Option<f64>.None
+    }
+    let num_txt = tail[0 .. tail.len() - 2]
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(num_txt)?) } catch { _ => Option<f64>.None }
+    let .Some(per_gpu) = parsed else { return Option<f64>.None }
+    if per_gpu > 0.0 {
+        .Some(per_gpu * count.to_f64())
+    } else {
+        Option<f64>.None
+    }
+}
+
+priv fn cudo_compute_is_on_demand(price: std.json.Value) -> bool {
+    match price.get_view("commitmentTerm") {
+        .None => true,
+        .Some(x) => {
+            if x.is_null() {
+                true
+            } else if x.as_str() is .Some(s) {
+                s.len() == 0 || s.eq("COMMITMENT_TERM_NONE")
+            } else {
+                false
+            }
+        }
+    }
+}
+
+priv fn cudo_compute_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let .Some(machines) = raw.get_view("machineTypes") else { return offers }
+    if !machines.is_array() {
+        return offers
+    }
+    for i in 0..machines.len() {
+        let .Some(m) = machines.at_view(i) else { continue }
+        if !m.is_object() {
+            continue
+        }
+        let gpus: u64 = 0
+        let gpu_text = ""
+        if m.get_view("gpus") is .Some(gv) {
+            if gv.is_array() {
+                gpus = gv.len()
+                for j in 0..gv.len() {
+                    if gv.at_view(j) is .Some(g) {
+                        if g.is_object() {
+                            let gname = cudo_compute_first_text(g, ["model", "name"]) ?? ""
+                            if gname.len() > 0 {
+                                if gpu_text.len() > 0 {
+                                    gpu_text.push(" ")
+                                }
+                                gpu_text.push(gname)
+                            }
+                        }
+                    }
+                }
+            } else {
+                let n = cudo_compute_value_f64(gv)
+                let parsed = cudo_compute_positive_int(n)
+                gpus = match parsed {
+                    .Some(v) => v,
+                    .None => 0,
+                }
+            }
+        }
+        if gpus < 1 {
+            continue
+        }
+        let gpu_model_field = cudo_compute_first_text(m, ["gpuModelId", "gpuModel"]) ?? ""
+        let source_text = if gpu_model_field.len() > 0 {
+            gpu_model_field
+        } else if gpu_text.len() > 0 {
+            gpu_text
+        } else {
+            json_text(m, "name") ?? ""
+        }
+        let key_opt = gpuvista.domain.gpu_key_for(source_text)
+        let .Some(key_gpu) = key_opt else { continue }
+
+        let free_opt = cudo_compute_capacity(cudo_compute_f64(m, "machinesFree"))
+        let availability_known = free_opt.is_some()
+        let capacity: Option<u64> = free_opt
+        let available: Option<bool> = match free_opt {
+            .Some(n) => .Some(n > 0),
+            .None => Option<bool>.None,
+        }
+        let stock: Option<str> = match free_opt {
+            .Some(n) => .Some(if n > 0 { "in_stock" } else { "out_of_stock" }),
+            .None => Option<str>.None,
+        }
+
+        let .Some(prices) = m.get_view("prices") else { continue }
+        if !prices.is_array() || prices.len() == 0 {
+            continue
+        }
+        for j in 0..prices.len() {
+            let .Some(price) = prices.at_view(j) else { continue }
+            if !price.is_object() || !cudo_compute_is_on_demand(price) {
+                continue
+            }
+            let whole_opt = cudo_compute_nested_f64(price, "priceHr", "value")
+            let per_opt = cudo_compute_per_gpu(whole_opt, gpus)
+            let .Some(per) = per_opt else { continue }
+            let .Some(whole) = whole_opt else { continue }
+
+            let dc_opt: Option<str> = match cudo_compute_first_text(price, ["dataCenterId"]) {
+                .Some(d) => .Some(d),
+                .None => cudo_compute_first_text(m, ["dataCenterId"]),
+            }
+            let mid_opt: Option<str> = match cudo_compute_first_text(m, ["machineType", "id", "name"]) {
+                .Some(x) => .Some(x),
+                .None => cudo_compute_first_text(price, ["machineTypeId"]),
+            }
+
+            let sku = ctx.slug.clone()
+            let mid_part = cudo_compute_part(mid_opt ?? "")
+            if mid_part.len() > 0 {
+                sku.push("-")
+                sku.push(mid_part)
+            }
+            let dc_part = cudo_compute_part(dc_opt ?? "")
+            if dc_part.len() > 0 {
+                sku.push("-")
+                sku.push(dc_part)
+            }
+
+            let gpu_model_text = json_text(m, "gpuModel") ?? ""
+            let gpu_label = if gpu_model_text.len() > 0 { gpu_model_text } else { key_gpu.clone() }
+            let config_label = "${gpus}x ${gpu_label}"
+            let total_vram = cudo_compute_vram_for(.Some(key_gpu.clone()), gpus)
+
+            let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+            o.gpu_model_key = .Some(key_gpu.clone())
+            o.gpu_count = gpus
+            o.per_gpu_usd_h = .Some(per)
+            o.total_usd_h = .Some(whole)
+            o.ram_gb = cudo_compute_f64(m, "memoryGib")
+            o.total_vram_gb = total_vram
+            match dc_opt {
+                .Some(d) => o.datacenter_code = .Some(d),
+                .None => (),
+            }
+            o.available_bool = available
+            o.availability_known = availability_known
+            o.stock_label = stock.clone()
+            o.capacity_available = capacity
+            o.source = "api:${ctx.slug}"
+            set_raw(mut o, m)
+            offers.push(move o)
+        }
+    }
+    offers
+}
+
+pub fn cudo_compute_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    if ctx.api_key.len() == 0 {
+        fail .MissingKey { env: "CUDO_API_KEY" }
+    }
+    let auth = "Bearer ${ctx.api_key}"
+    let headers: [(str, str)] = [("Authorization", auth)]
+    let raw = get_json(CUDO_COMPUTE_URL, headers)?
+    cudo_compute_parse(raw, ctx)
+}

@@ -1,0 +1,31 @@
+namespace gpuvista.adapters
+
+test "exoscale joins catalog families with CHF pricing feed" {
+    let raw = std.json.Value.parse(r#"{"catalog":{"instance-types":[{"id":"gpu-a100-1","family":"gpuA100","size":"large","gpus":1,"cpus":8,"memory":68719476736,"zones":["ch-gva-2","ch-dk-2"]},{"id":"gpu-b300-2","family":"gpub300","size":"xlarge","gpus":2,"cpus":16,"memory":137438953472,"zones":["ch-gva-2"]},{"id":"std-1","family":"standard","size":"small","gpus":0,"cpus":2,"memory":1073741824,"zones":["ch-gva-2"]}]},"pricing":{"chf":{"running_gpuA100_large":2.5,"running_gpub300_xlarge":5.6},"usd":{"running_gpuA100_large":2.5}}}"#)?
+    let ctx = FetchCtx.new("Exoscale", "exoscale", "", "")
+    let offers = exoscale_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "exoscale:gpu-a100-1"
+    assert offers[0].gpu_model_key == .Some("a100-80gb")
+    assert offers[0].gpu_count == 1
+    assert offers[0].currency == "CHF"
+    assert offers[0].per_gpu_usd_h == .None
+    assert offers[0].total_usd_h == .None
+    assert offers[0].vcpus == .Some(8u64)
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 64.0
+    let .Some(tv0) = offers[0].total_vram_gb else { return }
+    assert tv0 == 80.0
+    assert offers[0].datacenter_code == .Some("ch-gva-2")
+    assert offers[0].region_label == .Some("ch-gva-2, ch-dk-2")
+    assert offers[0].config_label == "gpuA100 large (1x GPU)"
+    assert offers[0].availability_known == false
+    assert offers[0].available_bool == .None
+    assert offers[1].sku == "exoscale:gpu-b300-2"
+    assert offers[1].gpu_model_key == .Some("b300-288gb")
+    assert offers[1].gpu_count == 2
+    let .Some(tv1) = offers[1].total_vram_gb else { return }
+    assert tv1 == 576.0
+    assert offers[1].config_label == "gpub300 xlarge (2x GPU)"
+    assert offers[0].raw_json.len() > 10
+}

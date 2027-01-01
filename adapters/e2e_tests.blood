@@ -1,0 +1,45 @@
+namespace gpuvista.adapters
+
+test "e2e parses GPU and spot SKUs with INR conversion and inventory" {
+    let raw = std.json.Value.parse(r#"{"locations":[{"location":"Delhi","payload":{"data":{"GPU":[{"name":"A100-PCIE","sku_id":"a100-1","gpu_card_type":"NVIDIA A100 80GB","gpu":1,"memory":"64 GB","gpu_memory":"80 GB","is_active":true,"is_inventory_available":true,"available_inventory_count":8,"plans":[{"is_active":true,"sku_type":"monthly","unit_price":99999},{"is_active":true,"sku_type":"hourly","unit_price":958.2}]},{"name":"Inactive Card","gpu_card_type":"NVIDIA H100","gpu":1,"is_active":false,"plans":[{"is_active":true,"sku_type":"hourly","unit_price":100}]}],"SPOT_INSTANCE":[{"name":"RTX4090","sku_id":"rtx-1","gpu_card_type":"RTX 4090","gpu":2,"memory":"128 GB","is_active":true,"is_inventory_available":true,"available_inventory_count":2,"plans":[{"is_active":true,"sku_type":"hourly","unit_price":1916.4}]}]}}}]}"#)?
+    let ctx = FetchCtx.new("E2E", "e2e", "key-1", "token-1")
+    let offers = e2e_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "e2e-delhi-a100-1-on_demand"
+    assert offers[0].gpu_model_key == .Some("a100-80gb")
+    assert offers[0].config_label == "1x NVIDIA A100 80GB"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert p0 == 10.0
+    assert t0 == 10.0
+    assert offers[0].fx_rate == 95.82
+    assert offers[0].billing is .OnDemand
+    assert ram0 == 64.0
+    assert vram0 == 80.0
+    assert offers[0].datacenter_code == .Some("delhi")
+    assert offers[0].region_label == .Some("Delhi")
+    assert offers[0].country_code == .Some("IN")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].capacity_available == .Some(8)
+
+    assert offers[1].sku == "e2e-delhi-rtx-1-spot"
+    assert offers[1].gpu_model_key == .Some("rtx-4090-24gb")
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    let .Some(ram1) = offers[1].ram_gb else { return }
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    assert p1 == 10.0
+    assert t1 == 20.0
+    assert offers[1].billing is .Spot
+    assert ram1 == 128.0
+    assert vram1 == 48.0
+    assert offers[1].available_bool == .Some(true)
+    assert offers[1].availability_known
+    assert offers[1].stock_label == .Some("low_stock")
+    assert offers[1].capacity_available == .Some(2)
+    assert offers[0].raw_json.len() > 10
+}

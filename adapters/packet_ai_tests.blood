@@ -1,0 +1,36 @@
+namespace gpuvista.adapters
+
+test "packet ai parses hourly items and skips monthly" {
+    let raw = std.json.Value.parse(r#"{"updatedAt":"2026-12-31T12:45:14Z","refreshSeconds":60,"items":[{"gpuType":"B200","productType":"dynamic","name":"1 x NVIDIA B200 Dynamic","gpuCount":1,"vramGb":180,"region":"LA-1","location":"Los Angeles, United States","price":{"amountCents":399,"currency":"usd","unit":"hour"},"status":"available","available":true,"maxQuantity":null},{"gpuType":"RTX 4090","productType":"dedicated","name":"4 x NVIDIA RTX 4090 Dedicated","gpuCount":4,"vramGb":24,"region":"NY-1","location":"New York, United States","price":{"amountCents":3000,"currency":"usd","unit":"hour"},"status":"not_available","available":false,"maxQuantity":2},{"gpuType":"B200","productType":"dynamic","name":"1 x NVIDIA B200 Dynamic - Monthly","gpuCount":1,"vramGb":180,"region":"LA-1","price":{"amountCents":273750,"currency":"usd","unit":"month"},"status":"available","available":true}]}"#)?
+    let ctx = FetchCtx.new("Packet.ai", "packet_ai", "", "")
+    let offers = packet_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "packet_ai:la-1:dynamic:1-x-nvidia-b200-dynamic:1"
+    assert offers[0].gpu_model_key == .Some("b200-180gb")
+    assert offers[0].gpu_count == 1
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 3.99
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 3.99
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("available")
+    assert offers[0].datacenter_code == .Some("packet_ai:la-1")
+    assert offers[0].region_label == .Some("Los Angeles, United States (LA-1)")
+    assert offers[0].billing.as_db() == "on_demand"
+
+    assert offers[1].gpu_model_key == .Some("rtx-4090-24gb")
+    assert offers[1].gpu_count == 4
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 7.5
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    assert t1 == 30.0
+    assert offers[1].billing.as_db() == "reserved"
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].stock_label == .Some("not_available")
+    let .Some(cap) = offers[1].capacity_available else { return }
+    assert cap == 2
+    let .Some(vram) = offers[1].total_vram_gb else { return }
+    assert vram == 96.0
+    assert offers[0].source == "api:packet_ai"
+}

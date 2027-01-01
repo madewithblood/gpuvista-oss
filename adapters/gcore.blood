@@ -1,0 +1,145 @@
+/// Gcore public GPU price list — GET https://api.gcore.com/cloud/public/v1/pricing/gpu.
+/// Keyless and unpaginated; only USD rows are quoted (EUR rows are skipped, never FX-converted).
+namespace gpuvista.adapters
+
+pub const GCORE_URL: str = "https://api.gcore.com/cloud/public/v1/pricing/gpu"
+
+priv fn gcore_part(value: str) -> str {
+    let lower = std.text.lower(value)
+    let out = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            if pending && out.len() > 0 { out.push("-") }
+            pending = false
+            out.push(lower[i..i + 1])
+        } else {
+            if out.len() > 0 { pending = true }
+        }
+    }
+    out
+}
+
+priv fn gcore_num(item: std.json.Value, key: str) -> Option<f64> {
+    match json_f64(item, key) {
+        .Some(x) => .Some(x),
+        .None => match json_text(item, key) {
+            .Some(t) => {
+                let s = t.trim()
+                if s.len() == 0 { return .None }
+                let f = std.num.parse_f64(s) catch { _ => return .None }
+                if std.f64.is_finite(f) { .Some(f) } else { .None }
+            }
+            .None => .None
+        }
+    }
+}
+
+priv fn gcore_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * count.to_f64())
+        }
+        .None => .None
+    }
+}
+
+priv fn gcore_parse_item(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let cur_raw = json_text(item, "currency") ?? ""
+    let cur = std.text.upper(cur_raw.trim())
+    if cur != "USD" { return }
+
+    let gpu_model = json_text(item, "gpu_model") ?? ""
+    let deployment = json_text(item, "deployment_type") ?? ""
+    let key = gpuvista.domain.gpu_key_for(gpu_model)
+    let count = gpu_count_or_one(gcore_num(item, "gpu_count"))
+    let .Some(per) = clean_price(gcore_num(item, "price_per_gpu_hour")) else { return }
+    let total = clean_price(gcore_num(item, "price_per_hour"))
+
+    let detail_sku = match item.get_view("pricing_detail") {
+        .Some(d) => if d.is_object() { json_text(d, "sku") ?? "" } else { "" },
+        .None => "",
+    }
+    let region_text = json_text(item, "region_name") ?? ""
+    let region_opt: Option<str> = if region_text.len() > 0 { .Some(region_text.clone()) } else { .None }
+
+    let sku_parts: Vec<str> = []
+    sku_parts.push("gcore")
+    let p_dep = gcore_part(deployment)
+    if p_dep.len() > 0 { sku_parts.push(p_dep) }
+    let p_model = gcore_part(gpu_model)
+    if p_model.len() > 0 { sku_parts.push(p_model) }
+    let p_detail = gcore_part(detail_sku)
+    if p_detail.len() > 0 { sku_parts.push(p_detail) }
+    let p_region = gcore_part(region_text)
+    if p_region.len() > 0 { sku_parts.push(p_region) }
+    let sku = if sku_parts.len() > 0 { std.text.join(sku_parts, "-") } else { "gcore-row-${idx}" }
+
+    let cfg_parts: Vec<str> = []
+    if gpu_model.len() > 0 { cfg_parts.push(gpu_model) }
+    if deployment.len() > 0 { cfg_parts.push(deployment) }
+    cfg_parts.push("x${count}")
+    let config = std.text.join(cfg_parts, " ")
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = key.clone()
+    o.gpu_count = count
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = total
+    o.currency = "USD"
+    o.billing = .OnDemand
+    o.memory_per_gpu_gb = gcore_vram_for(key.clone(), 1)
+    o.total_vram_gb = gcore_vram_for(key.clone(), count)
+    o.region_label = region_opt
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn gcore_collect(rows: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(item) {
+            gcore_parse_item(item, ctx, i, mut offers)
+        }
+    }
+}
+
+priv fn gcore_try_rows(raw: std.json.Value, key: str, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) -> bool {
+    match raw.get_view(key) {
+        .Some(rows) => {
+            if rows.is_array() {
+                gcore_collect(rows, ctx, mut offers)
+                return true
+            }
+        }
+        .None => ()
+    }
+    false
+}
+
+priv fn gcore_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if raw.is_array() {
+        gcore_collect(raw, ctx, mut offers)
+    } else if raw.is_object() {
+        if !gcore_try_rows(raw, "results", ctx, mut offers) {
+            if !gcore_try_rows(raw, "items", ctx, mut offers) {
+                gcore_try_rows(raw, "data", ctx, mut offers)
+            }
+        }
+    }
+    offers
+}
+
+pub fn gcore_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(GCORE_URL, [])?
+    gcore_parse(raw, ctx)
+}

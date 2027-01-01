@@ -1,0 +1,139 @@
+/// Shadeform public instance-type catalog (no key).
+/// GET https://api.shadeform.ai/v1/instances/types
+/// hourly_price is the whole-instance USD cents/hour; availability[] lists regions.
+namespace gpuvista.adapters
+
+pub const SHADEFORM_URL: str = "https://api.shadeform.ai/v1/instances/types"
+
+priv fn shadeform_billing(raw: str) -> gpuvista.domain.Billing {
+    let v = std.text.lower(raw)
+    if v.eq("spot") { .Spot }
+    else if v.eq("reserved") || v.eq("reservation") { .Reserved }
+    else { .OnDemand }
+}
+
+priv fn shadeform_push(
+    item: std.json.Value,
+    key: str,
+    gpu_count: u64,
+    per: f64,
+    total: f64,
+    region_code: str,
+    display: str,
+    rental: str,
+    avail_opt: Option<bool>,
+    ctx: FetchCtx,
+    idx: u64,
+    mut offers: Vec<gpuvista.domain.Offer>,
+    mut seen: Set<str>,
+) {
+    let cloud = json_text(item, "cloud") ?? ""
+    let inst_type = json_text(item, "shade_instance_type") ?? ""
+    let gpu_type = json_text(item, "gpu_type") ?? ""
+    let sku = "shadeform:${slug_part(cloud)}:${slug_part(inst_type)}:${slug_part(region_code)}:${slug_part(rental)}"
+    let final_sku = if sku.ends_with(":") { "${sku}row-${idx}" } else { sku }
+    if seen.contains(final_sku.clone()) { return }
+    seen.insert(final_sku.clone())
+
+    let cfg_vram = nested_num_field(item, "configuration", "vram_per_gpu_in_gb")
+    let mem: Option<f64> = match cfg_vram {
+        .Some(v) => if v > 0.0 { .Some(v) } else { vram_for_key(.Some(key.clone())) },
+        .None => vram_for_key(.Some(key.clone())),
+    }
+    let vcpus = pos_u64(num_field(item, "vcpus"))
+    let ram = num_field(item, "memory_in_gb")
+    let disk = num_field(item, "storage_in_gb")
+    let label_cloud = if cloud.len() > 0 { " (${cloud})" } else { "" }
+    let config = "${gpu_count}x ${gpu_type} ${inst_type}${label_cloud}"
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, final_sku, config)
+    o.gpu_model_key = .Some(key.clone())
+    o.gpu_count = gpu_count
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(total)
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, gpu_count)
+    o.vcpus = vcpus
+    o.ram_gb = ram
+    o.storage_gb = disk
+    o.billing = shadeform_billing(rental)
+    o.available_bool = avail_opt
+    o.availability_known = avail_opt.is_some()
+    o.stock_label = match avail_opt {
+        .Some(b) => .Some(if b { "available" } else { "unavailable" }),
+        .None => .None,
+    }
+    if region_code.len() > 0 {
+        o.datacenter_code = .Some("shadeform:${slug_part(cloud)}:${slug_part(region_code)}")
+        if display.len() > 0 {
+            o.region_label = .Some("${display} (${cloud})")
+        } else {
+            o.region_label = .Some("${region_code} (${cloud})")
+        }
+    }
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some("https://www.shadeform.com/prices")
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn shadeform_offer(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !item.is_object() { return }
+    let gpu_type = json_text(item, "gpu_type") ?? ""
+    if gpu_type.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(gpu_type) else { return }
+    let .Some(cents) = num_field(item, "hourly_price") else { return }
+    if !(cents > 0.0) { return }
+    let gpu_count = gpu_count_or_one(num_field(item, "num_gpus"))
+    let total = cents / 100.0
+    let per_raw = total / gpu_count.to_f64()
+    let .Some(per) = clean_price(.Some(per_raw)) else { return }
+
+    let avail = item.get_view("availability")
+    let handled = false
+    match avail {
+        .Some(rows) => {
+            if rows.is_array() && rows.len() > 0 {
+                handled = true
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(entry) {
+                        let region_code = json_text(entry, "region") ?? ""
+                        let display = json_text(entry, "display_name") ?? ""
+                        let rental = json_text(entry, "rental_type") ?? ""
+                        let av = json_bool(entry, "available")
+                        shadeform_push(item, key.clone(), gpu_count, per, gpuvista.domain.round_usd(total), region_code, display, rental, av, ctx, idx, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    if !handled {
+        shadeform_push(item, key, gpu_count, per, gpuvista.domain.round_usd(total), "", "", "on_demand", .None, ctx, idx, mut offers, mut seen)
+    }
+}
+
+priv fn shadeform_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    match raw.get_view("instance_types") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        shadeform_offer(item, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn shadeform_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(SHADEFORM_URL, [])?
+    shadeform_parse(raw, ctx)
+}

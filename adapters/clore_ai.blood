@@ -1,0 +1,350 @@
+/// Clore.ai public marketplace server listings.
+namespace gpuvista.adapters
+
+pub const CLORE_MARKETPLACE_URL: str = "https://api.clore.ai/v1/marketplace"
+
+priv fn clore_ai_val_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => .None,
+    }
+}
+
+priv fn clore_ai_val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f: f64 = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 { return Option<f64>.None }
+            let f: f64 = std.num.parse_f64(t) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn clore_ai_val_number(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(f) => finite(f),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn clore_ai_key_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => clore_ai_val_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn clore_ai_nested_number(v: std.json.Value, a: str, b: str) -> Option<f64> {
+    match v.get_view(a) {
+        .Some(x) => match x.get_view(b) {
+            .Some(y) => clore_ai_val_number(y),
+            .None => Option<f64>.None
+        },
+        .None => Option<f64>.None
+    }
+}
+
+priv fn clore_ai_nested_f64(v: std.json.Value, a: str, b: str) -> Option<f64> {
+    match v.get_view(a) {
+        .Some(x) => match x.get_view(b) {
+            .Some(y) => clore_ai_val_f64(y),
+            .None => Option<f64>.None
+        },
+        .None => Option<f64>.None
+    }
+}
+
+priv fn clore_ai_deep_f64(v: std.json.Value, a: str, b: str, c: str) -> Option<f64> {
+    match v.get_view(a) {
+        .Some(x) => match x.get_view(b) {
+            .Some(y) => match y.get_view(c) {
+                .Some(z) => clore_ai_val_f64(z),
+                .None => Option<f64>.None
+            },
+            .None => Option<f64>.None
+        },
+        .None => Option<f64>.None
+    }
+}
+
+priv fn clore_ai_nested_text(v: std.json.Value, a: str, b: str) -> Option<str> {
+    match v.get_view(a) {
+        .Some(x) => match x.get_view(b) {
+            .Some(y) => clore_ai_val_text(y),
+            .None => Option<str>.None
+        },
+        .None => Option<str>.None
+    }
+}
+
+priv fn clore_ai_deep_text(v: std.json.Value, a: str, b: str, c: str) -> Option<str> {
+    match v.get_view(a) {
+        .Some(x) => match x.get_view(b) {
+            .Some(y) => match y.get_view(c) {
+                .Some(z) => clore_ai_val_text(z),
+                .None => Option<str>.None
+            },
+            .None => Option<str>.None
+        },
+        .None => Option<str>.None
+    }
+}
+
+priv fn clore_ai_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn clore_ai_leading_int(raw: str) -> Option<u64> {
+    let started: bool = false
+    let val: u64 = 0
+    for i in 0..raw.len() {
+        let b: u8 = raw.byte(i)
+        if clore_ai_is_digit(b) {
+            started = true
+            val = val * 10 + (b - 48).to_u64()
+        } else if started {
+            return .Some(val)
+        }
+    }
+    if started { .Some(val) } else { Option<u64>.None }
+}
+
+priv fn clore_ai_round3(v: f64) -> f64 {
+    let scaled = v * 1000.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t = r.to_i64()
+    let t2: i64 = t
+    let out: f64 = t2.to_f64()
+    out / 1000.0
+}
+
+priv fn clore_ai_gpus_fallback(label: str) -> u64 {
+    match clore_ai_leading_int(label) {
+        .Some(n) => if n >= 1 { n } else { 1 },
+        .None => 1
+    }
+}
+
+/// Published disk strings like "500 GB NVMe" -> 500.0.
+priv fn clore_ai_disk_gb(raw: str) -> Option<f64> {
+    let n = raw.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        if clore_ai_is_digit(raw.byte(i)) {
+            let start: u64 = i
+            let j: u64 = i + 1
+            loop {
+                if j >= n { break }
+                if clore_ai_is_digit(raw.byte(j)) { j = j + 1 } else { break }
+            }
+            if j + 1 < n && raw.byte(j) == 46 && clore_ai_is_digit(raw.byte(j + 1)) {
+                j = j + 1
+                loop {
+                    if j >= n { break }
+                    if clore_ai_is_digit(raw.byte(j)) { j = j + 1 } else { break }
+                }
+            }
+            let k: u64 = j
+            loop {
+                if k >= n { break }
+                let wb: u8 = raw.byte(k)
+                if wb == 32 || wb == 9 || wb == 10 || wb == 13 {
+                    k = k + 1
+                } else { break }
+            }
+            if k + 1 < n {
+                let ga: u8 = raw.byte(k)
+                let gb: u8 = raw.byte(k + 1)
+                if (ga == 71 || ga == 103) && (gb == 66 || gb == 98) {
+                    let num: f64 = std.num.parse_f64(raw[start..j]) catch { _ => return Option<f64>.None }
+                    return finite(num)
+                }
+            }
+        }
+        continue(i + 1)
+    }
+    Option<f64>.None
+}
+
+priv fn clore_ai_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let c: u64 = if count < 1 { 1 } else { count }
+    for spec in gpuvista.domain.all_gpu_specs() {
+        if spec.key == k {
+            let per = spec.memory_per_gpu_gb.to_f64()
+            return .Some(per * c.to_f64())
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn clore_ai_parse_item(item: std.json.Value, ctx: FetchCtx) -> Option<gpuvista.domain.Offer> {
+    let sid = match json_text(item, "id") {
+        .Some(s) => s,
+        .None => return Option<gpuvista.domain.Offer>.None
+    }
+    let sku = "${ctx.slug}:${sid}"
+
+    let gpu_label: str = match clore_ai_nested_text(item, "specs", "gpu") {
+        .Some(s) => s,
+        .None => ""
+    }
+    let name: str = match item.get_view("gpu_array") {
+        .Some(arr) => {
+            if arr.is_array() && arr.len() > 0 {
+                match arr.at_view(0) {
+                    .Some(v) => match clore_ai_val_text(v) { .Some(s) => s, .None => "" },
+                    .None => ""
+                }
+            } else {
+                gpu_label.clone()
+            }
+        }
+        .None => gpu_label.clone()
+    }
+    let gpus: u64 = match clore_ai_nested_number(item, "partial_gpu_rental", "total_gpus") {
+        .Some(f) => if f >= 1.0 { f.to_u64() } else { clore_ai_gpus_fallback(gpu_label) },
+        .None => clore_ai_gpus_fallback(gpu_label)
+    }
+
+    let key: Option<str> = match gpuvista.domain.gpu_key_for(name) {
+        .Some(k) => .Some(k),
+        .None => gpuvista.domain.gpu_key_for(gpu_label)
+    }
+
+    let day = clore_ai_deep_f64(item, "price", "usd", "on_demand_usd")
+    let per_gpu: Option<f64> = match day {
+        .Some(d) => if d > 0.0 {
+            .Some(gpuvista.domain.round_usd(d / 24.0 / gpus.to_f64()))
+        } else { Option<f64>.None },
+        .None => Option<f64>.None
+    }
+    let total: Option<f64> = match day {
+        .Some(d) => .Some(gpuvista.domain.round_usd(d / 24.0)),
+        .None => Option<f64>.None
+    }
+
+    let vcpus: Option<u64> = match clore_ai_nested_text(item, "specs", "cpus") {
+        .Some(s) => clore_ai_leading_int(s),
+        .None => Option<u64>.None
+    }
+    let ram = clore_ai_nested_f64(item, "specs", "ram")
+    let gpuram = clore_ai_nested_f64(item, "specs", "gpuram")
+    let memory_per_gpu: Option<f64> = match gpuram {
+        .Some(v) => .Some(v),
+        .None => Option<f64>.None
+    }
+    let total_vram: Option<f64> = match gpuram {
+        .Some(v) => .Some(clore_ai_round3(v * gpus.to_f64())),
+        .None => clore_ai_vram_for(key.clone(), gpus)
+    }
+
+    let down = clore_ai_deep_f64(item, "specs", "net", "down")
+    let up = clore_ai_deep_f64(item, "specs", "net", "up")
+    let bandwidth: Option<f64> = match down {
+        .Some(d) => match up {
+            .Some(u) => {
+                let mx = if d >= u { d } else { u }
+                .Some(clore_ai_round3(mx / 1000.0))
+            }
+            .None => .Some(clore_ai_round3(d / 1000.0))
+        },
+        .None => match up {
+            .Some(u) => .Some(clore_ai_round3(u / 1000.0)),
+            .None => Option<f64>.None
+        }
+    }
+    let storage: Option<f64> = match clore_ai_nested_text(item, "specs", "disk") {
+        .Some(s) => clore_ai_disk_gb(s),
+        .None => Option<f64>.None
+    }
+
+    let capacity: Option<u64> = match clore_ai_nested_number(item, "partial_gpu_rental", "available_gpus") {
+        .Some(f) => .Some(f.to_u64()),
+        .None => Option<u64>.None
+    }
+    let rented = json_bool(item, "rented")
+    let available_bool: Option<bool> = Option<bool>.None
+    let known: bool = false
+    let stock: Option<str> = Option<str>.None
+    match capacity {
+        .Some(c) => {
+            available_bool = .Some(c > 0)
+            known = true
+            stock = .Some(if c > 0 { "available" } else { "rented out" })
+        }
+        .None => match rented {
+            .Some(r) => {
+                available_bool = .Some(!r)
+                known = true
+                stock = .Some(if r { "rented" } else { "available" })
+            }
+            .None => ()
+        }
+    }
+
+    let cc = clore_ai_deep_text(item, "specs", "net", "cc")
+    let config_label: str = if name.len() > 0 {
+        name
+    } else if gpu_label.len() > 0 {
+        gpu_label
+    } else {
+        "server ${sid}"
+    }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+    o.gpu_model_key = key
+    o.gpu_count = gpus
+    o.per_gpu_usd_h = per_gpu
+    o.total_usd_h = total
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.billing = .OnDemand
+    o.vcpus = vcpus
+    o.ram_gb = ram
+    o.memory_per_gpu_gb = memory_per_gpu
+    o.total_vram_gb = total_vram
+    o.storage_gb = storage
+    o.network_bandwidth_gbps = bandwidth
+    o.country_code = cc.clone()
+    o.region_label = cc
+    o.available_bool = available_bool
+    o.availability_known = known
+    o.stock_label = stock
+    o.capacity_available = capacity
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    .Some(o)
+}
+
+priv fn clore_ai_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let servers = match raw.get_view("servers") {
+        .Some(v) => v,
+        .None => return offers
+    }
+    for i in 0..servers.len() {
+        if servers.at_view(i) is .Some(item) {
+            if item.is_object() {
+                match clore_ai_parse_item(item, ctx) {
+                    .Some(o) => offers.push(move o),
+                    .None => ()
+                }
+            }
+        }
+    }
+    offers
+}
+
+pub fn clore_ai_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(CLORE_MARKETPLACE_URL, [])?
+    clore_ai_parse(raw, ctx)
+}

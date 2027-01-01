@@ -1,0 +1,40 @@
+namespace gpuvista.adapters
+
+test "cudo_compute parses machines, commitment filters and free capacity" {
+    let raw = std.json.Value.parse(r#"{"machineTypes":[{"machineType":"a100-pcie-1x","gpuModel":"NVIDIA A100 80GB","gpus":1,"machinesFree":2,"memoryGib":"64","dataCenterId":"dc-parent","prices":[{"commitmentTerm":"COMMITMENT_TERM_NONE","priceHr":{"value":"1.20"},"dataCenterId":"EU-WEST"},{"commitmentTerm":"COMMITMENT_TERM_1_MONTH","priceHr":{"value":"0.50"},"dataCenterId":"EU-WEST"},{"commitmentTerm":"","priceHr":{"value":0.40},"dataCenterId":"US-EAST"}]},{"machineType":"h100-sxm-2x","gpus":[{"model":"NVIDIA H100 SXM"},{"model":"NVIDIA H100 SXM"}],"machinesFree":0,"memoryGib":1024,"prices":[{"priceHr":{"value":24.0},"dataCenterId":"US-TX"}]}]}"#)?
+    let ctx = FetchCtx.new("CUDO Compute", "cudo_compute", "test-key", "")
+    let offers = cudo_compute_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "cudo_compute-a100-pcie-1x-eu-west"
+    assert offers[0].gpu_model_key == .Some("a100-80gb")
+    assert offers[0].config_label == "1x NVIDIA A100 80GB"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert p0 == 1.2
+    assert t0 == 1.2
+    assert ram0 == 64.0
+    assert vram0 == 80.0
+    assert offers[0].datacenter_code == .Some("EU-WEST")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].capacity_available == .Some(2)
+    assert offers[1].sku == "cudo_compute-a100-pcie-1x-us-east"
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.4
+    assert offers[2].sku == "cudo_compute-h100-sxm-2x-us-tx"
+    assert offers[2].gpu_count == 2
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    let .Some(t2) = offers[2].total_usd_h else { return }
+    let .Some(vram2) = offers[2].total_vram_gb else { return }
+    assert p2 == 12.0
+    assert t2 == 24.0
+    assert vram2 == 160.0
+    assert offers[2].available_bool == .Some(false)
+    assert offers[2].availability_known
+    assert offers[2].stock_label == .Some("out_of_stock")
+    assert offers[2].capacity_available == .Some(0)
+    assert offers[0].raw_json.len() > 10
+}

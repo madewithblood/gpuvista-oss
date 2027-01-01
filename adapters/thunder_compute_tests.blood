@@ -1,0 +1,42 @@
+namespace gpuvista.adapters
+
+test "thunder_compute parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"pricing":{"A100_x2":3.0,"H100":2.5,"storage":0.1,"L40S_x4":"7.0"}}"#)?
+    let ctx = FetchCtx.new("Thunder Compute", "thunder_compute", "", "")
+    let offers = thunder_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].sku == "thunder_compute-A100_x2"
+    assert offers[0].config_label == "A100_x2"
+    assert offers[0].gpu_count == 2
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 1.5
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 3.0
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "a100-80gb"
+    let .Some(m0) = offers[0].memory_per_gpu_gb else { return }
+    assert m0 == 80.0
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 160.0
+    assert offers[0].source == "api:thunder_compute"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "thunder_compute-H100"
+    assert offers[1].gpu_count == 1
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 2.5
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 80.0
+
+    assert offers[2].sku == "thunder_compute-L40S_x4"
+    assert offers[2].gpu_count == 4
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 1.75
+    let .Some(t2) = offers[2].total_usd_h else { return }
+    assert t2 == 7.0
+    let .Some(k2) = offers[2].gpu_model_key else { return }
+    assert k2 == "l40s-48gb"
+    let .Some(v2) = offers[2].total_vram_gb else { return }
+    assert v2 == 192.0
+}

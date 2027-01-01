@@ -1,0 +1,48 @@
+namespace gpuvista.adapters
+
+test "verda parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"[{"instance_type":"H100-2x","name":"H100 2x","model":"NVIDIA H100","gpu":{"number_of_gpus":2,"description":"H100"},"cpu":{"number_of_cores":32},"memory":{"size_in_gigabytes":256},"gpu_memory":{"size_in_gigabytes":160},"location_prices":[{"location_code":"FIN-01","price_per_hour":5.0,"spot_price":2.5},{"location_code":"US-NJ","price_per_hour":5.5}]},{"instance_type":"bad","model":"NVIDIA L40S","gpu":{"number_of_gpus":0},"location_prices":[{"location_code":"FIN-01","price_per_hour":1.0}]},{"instance_type":"L40S-1","name":"L40S","model":"NVIDIA L40S","gpu":{"number_of_gpus":1},"cpu":{"number_of_cores":8},"memory":{"size_in_gigabytes":64},"location_prices":[{"location_code":"FIN-01","price_per_hour":"2.0"}]}]"#)?
+    let ctx = FetchCtx.new("Verda", "verda", "", "")
+    let offers = verda_parse(raw, ctx)
+    assert offers.len() == 4
+
+    assert offers[0].sku == "verda-h100-2x-fin-01"
+    assert offers[0].config_label == "2x H100 2x"
+    assert offers[0].gpu_count == 2
+    assert offers[0].billing == .OnDemand
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.5
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 5.0
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 160.0
+    assert offers[0].vcpus == .Some(32)
+    let .Some(r0) = offers[0].ram_gb else { return }
+    assert r0 == 256.0
+    assert offers[0].datacenter_code == .Some("FIN-01")
+    assert offers[0].source == "api:verda"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "verda-h100-2x-fin-01-spot"
+    assert offers[1].billing == .Spot
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 1.25
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    assert t1 == 2.5
+
+    assert offers[2].sku == "verda-h100-2x-us-nj"
+    assert offers[2].datacenter_code == .Some("US-NJ")
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 2.75
+
+    assert offers[3].sku == "verda-l40s-1-fin-01"
+    assert offers[3].config_label == "1x L40S"
+    let .Some(p3) = offers[3].per_gpu_usd_h else { return }
+    assert p3 == 2.0
+    let .Some(k3) = offers[3].gpu_model_key else { return }
+    assert k3 == "l40s-48gb"
+    let .Some(v3) = offers[3].total_vram_gb else { return }
+    assert v3 == 48.0
+}

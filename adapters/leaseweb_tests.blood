@@ -1,0 +1,39 @@
+namespace gpuvista.adapters
+
+test "leaseweb parses anonymous GPU product search with monthly price conversion" {
+    let raw = std.json.Value.parse(r#"{"products":[{"name":"Dell R750 (16SFF+8NVMe) <em class=\"search-results-highlight\">GPU</em> 2x Intel Xeon 4314 - L40S | Netherlands Amsterdam","code":"DEDSER02_NEW_ORDER_BUSINESS_R750-24SFF-4314-L40S","url":"/configure/vc/product/entityKey/DEDSER02_NEW_ORDER_BUSINESS_R750-24SFF-4314-L40S","dc":"2001","defaultGPUName":"NVID L40S Tensor Core GPU","defaultGPUQuantity":"1","defaultRAM":"128 GB","defaultTotalCPUCores":32,"stock":{"stockLevelStatus":"inStock"},"price":{"currencyIso":"EUR","formattedValue":"€ 652.13","value":652.13}},{"name":"Dell R750 - H100 | Canada Montreal","code":"H100-CAD","url":"/configure/h100","dc":"2002","defaultGPUName":"NVID H100 Tensor Core GPU","defaultGPUQuantity":"2","stock":{"stockLevelStatus":"outOfStock"},"price":{"currencyIso":"CAD","value":3000.0}},{"name":"Dell R750 - A30 | Germany Frankfurt","code":"A30-DE","defaultGPUName":"Nvidia A30 GPU card","defaultGPUQuantity":"1","price":{"currencyIso":"EUR","value":466.39}}],"pagination":{"totalPages":8}}"#)?
+    let ctx = FetchCtx.new("Leaseweb", "leaseweb", "", "")
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    leaseweb_parse_page(raw, ctx, mut offers, mut seen)
+    assert offers.len() == 2
+
+    assert offers[0].sku == "leaseweb:dedser02-new-order-business-r750-24sff-4314-l40s"
+    assert offers[0].gpu_model_key == .Some("l40s-48gb")
+    assert offers[0].gpu_count == 1
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 > 0.9 && p0 < 1.0
+    let .Some(v0) = offers[0].memory_per_gpu_gb else { return }
+    assert v0 == 48.0
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 128.0
+    let .Some(vc0) = offers[0].vcpus else { return }
+    assert vc0 == 32
+    assert offers[0].billing.as_db() == "reserved"
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].region_label == .Some("Netherlands Amsterdam")
+    assert offers[0].country_code == .Some("NL")
+    assert offers[0].datacenter_code == .Some("leaseweb:2001")
+    assert offers[0].offer_url == .Some("https://www.leaseweb.com/configure/vc/product/entityKey/DEDSER02_NEW_ORDER_BUSINESS_R750-24SFF-4314-L40S")
+
+    assert offers[1].sku == "leaseweb:h100-cad"
+    assert offers[1].gpu_count == 2
+    assert offers[1].gpu_model_key == .Some("h100-80gb")
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].stock_label == .Some("outofstock")
+    assert offers[1].country_code == .Some("CA")
+    assert leaseweb_leading_u64("128 GB") == .Some(128u64)
+    assert leaseweb_usd_per_unit("EUR") == .Some(1.0597)
+    assert leaseweb_usd_per_unit("ZZZ").is_none()
+}

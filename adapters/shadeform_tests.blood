@@ -1,0 +1,37 @@
+namespace gpuvista.adapters
+
+test "shadeform parses instance types across regions and rental types" {
+    let raw = std.json.Value.parse(r#"{"instance_types":[{"cloud":"hyperstack","shade_instance_type":"H100x8_NVLINK","cloud_instance_type":"h100_8x","configuration":{"memory_in_gb":1024,"storage_in_gb":4096,"vcpus":128,"num_gpus":8,"gpu_type":"H100","interconnect":"nvlink","nvlink":true,"vram_per_gpu_in_gb":80},"memory_in_gb":1024,"storage_in_gb":4096,"vcpus":128,"num_gpus":8,"gpu_type":"H100","hourly_price":2240,"availability":[{"region":"montreal-canada-2","available":false,"display_name":"CA, Montreal","rental_type":"on_demand"},{"region":"montreal-canada-2","available":false,"display_name":"CA, Montreal","rental_type":"on_demand"},{"region":"toronto-canada-1","available":true,"display_name":"CA, Toronto","rental_type":"spot"}],"deployment_type":"vm"},{"cloud":"massedcompute","shade_instance_type":"RTXPro6000x1","configuration":{"vram_per_gpu_in_gb":96},"memory_in_gb":64,"storage_in_gb":512,"vcpus":16,"num_gpus":1,"gpu_type":"RTXPro6000","hourly_price":199,"availability":[{"region":"kansascity-usa-1","available":true,"display_name":"US, Kansas City, MO","rental_type":"on_demand"}],"deployment_type":"vm"},{"cloud":"x","shade_instance_type":"CPUx1","configuration":{},"memory_in_gb":16,"storage_in_gb":100,"vcpus":4,"num_gpus":0,"gpu_type":"CPU","hourly_price":12,"availability":[{"region":"r1","available":true,"display_name":"R1","rental_type":"on_demand"}]}]}"#)?
+    let ctx = FetchCtx.new("Shadeform", "shadeform", "", "")
+    let offers = shadeform_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].sku == "shadeform:hyperstack:h100x8-nvlink:montreal-canada-2:on-demand"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].gpu_count == 8
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.8
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 22.4
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 640.0
+    let .Some(vc0) = offers[0].vcpus else { return }
+    assert vc0 == 128
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 1024.0
+    assert offers[0].available_bool == .Some(false)
+    assert offers[0].availability_known == true
+    assert offers[0].region_label == .Some("CA, Montreal (hyperstack)")
+    assert offers[0].datacenter_code == .Some("shadeform:hyperstack:montreal-canada-2")
+    assert offers[0].billing.as_db() == "on_demand"
+
+    assert offers[1].sku == "shadeform:hyperstack:h100x8-nvlink:toronto-canada-1:spot"
+    assert offers[1].billing.as_db() == "spot"
+    assert offers[1].available_bool == .Some(true)
+    assert offers[1].per_gpu_usd_h == offers[0].per_gpu_usd_h
+
+    assert offers[2].sku == "shadeform:massedcompute:rtxpro6000x1:kansascity-usa-1:on-demand"
+    assert offers[2].gpu_model_key == .Some("rtx-pro-6000-96gb")
+    assert offers[2].available_bool == .Some(true)
+    assert offers[0].source == "api:shadeform"
+}

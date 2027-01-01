@@ -1,0 +1,97 @@
+/// SwissGPU public pricing feed (no key).
+/// GET https://www.swissgpu.ch/api/v1/pricing
+/// Hourly rates per GPU model; the USD map is used directly so no FX conversion is invented.
+namespace gpuvista.adapters
+
+pub const SWISSGPU_URL: str = "https://www.swissgpu.ch/api/v1/pricing"
+
+priv fn swissgpu_value_num(v: std.json.Value) -> Option<f64> {
+    let direct = v.as_f64()
+    if direct is .Some(x) { return finite(x) }
+    match v {
+        .Str { value } => {
+            let s = value.trim()
+            if s.len() == 0 || s.eq("N/A") { return Option<f64>.None }
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn swissgpu_truthy(v: std.json.Value) -> bool {
+    let num = v.as_f64()
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { .. } => match num {
+            .Some(x) => x != 0.0,
+            .None => true,
+        },
+        .Str { value } => value.len() > 0,
+        .List { items } => items.len() > 0,
+        .Object { keys, values } => keys.len() > 0 && values.len() > 0,
+    }
+}
+
+priv fn swissgpu_parse_map(
+    mapv: std.json.Value,
+    raw: std.json.Value,
+    ctx: FetchCtx,
+    mut offers: Vec<gpuvista.domain.Offer>,
+) {
+    match mapv {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let model = keys.get(i).clone()
+                let pv = values.get(i).clone()
+                let .Some(key) = gpuvista.domain.gpu_key_for(model) else { continue }
+                let .Some(per) = clean_price(swissgpu_value_num(pv)) else { continue }
+                let sku = "swissgpu-${key}"
+                let config = "1x ${model} (SwissGPU)"
+                let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+                o.gpu_model_key = .Some(key)
+                o.gpu_count = 1
+                o.per_gpu_usd_h = .Some(per)
+                o.total_usd_h = .Some(per)
+                o.country_code = .Some("CH")
+                o.datacenter_code = .Some("CH")
+                o.source = "api:${ctx.slug}"
+                set_raw(mut o, raw)
+                offers.push(move o)
+            }
+        },
+        _ => ()
+    }
+}
+
+priv fn swissgpu_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("prices_usd") {
+        .Some(p) => {
+            if swissgpu_truthy(p) {
+                if !p.is_object() { return offers }
+                swissgpu_parse_map(p, raw, ctx, mut offers)
+                return offers
+            }
+        },
+        .None => ()
+    }
+    match raw.get_view("prices") {
+        .Some(p) => {
+            if swissgpu_truthy(p) {
+                if !p.is_object() { return offers }
+                swissgpu_parse_map(p, raw, ctx, mut offers)
+                return offers
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn swissgpu_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { AdapterError } {
+    let raw = get_json_via_curl(SWISSGPU_URL, [], "swissgpu")?
+    swissgpu_parse(raw, ctx)
+}

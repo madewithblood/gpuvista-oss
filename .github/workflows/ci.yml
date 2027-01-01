@@ -1,0 +1,168 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  blood:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gpuvista_migrator
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: gpuvista
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gpuvista_migrator -d gpuvista"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood (pinned 0.0.28)
+        run: |
+          set -eu
+          archive=blood-0.0.28-linux-x86_64.tar.gz
+          base=https://github.com/anomalyco/blood/releases/download/v0.0.28
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
+          (cd /tmp && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          mkdir -p "$HOME/.blood"
+          tar -xzf "/tmp/$archive" -C "$HOME/.blood"
+          echo "$HOME/.blood" >> "$GITHUB_PATH"
+      - name: Check
+        run: blood check
+      - name: Lint gate
+        run: blood lint
+      - name: Validate shell scripts
+        run: sh -n deploy/entrypoint.sh deploy/ci-smoke.sh deploy/postgres/selfhost-init.sh scripts/backup-db.sh scripts/restore-db.sh
+      - name: Enable pg_trgm for tests
+        run: |
+          docker run --rm --network host -e PGPASSWORD=ci_test_password postgres:16-alpine \
+            psql -h 127.0.0.1 -U gpuvista_migrator -d gpuvista -v ON_ERROR_STOP=1 \
+            -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;'
+      - name: Test
+        env:
+          GPUVISTA_TEST_PG_URL: postgres://gpuvista_migrator:ci_test_password@127.0.0.1:5432/gpuvista
+        run: blood test
+  smoke:
+    needs: blood
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t gpuvista:ci .
+      - name: Docker smoke
+        run: sh deploy/ci-smoke.sh gpuvista:ci
+  selfhost:
+    needs: blood
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build local image
+        run: docker build -t gpuvista-oss:local .
+      - name: Compose config (core + html profile)
+        run: |
+          cp .env.example .env
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ciadmin/' .env
+          sed -i 's/^GPUVISTA_MIGRATOR_PASSWORD=.*/GPUVISTA_MIGRATOR_PASSWORD=cimigrator/' .env
+          sed -i 's/^GPUVISTA_WEB_PASSWORD=.*/GPUVISTA_WEB_PASSWORD=ciweb/' .env
+          sed -i 's/^GPUVISTA_SCHEDULER_PASSWORD=.*/GPUVISTA_SCHEDULER_PASSWORD=cischeduler/' .env
+          sed -i 's/^GPUVISTA_BACKUP_PASSWORD=.*/GPUVISTA_BACKUP_PASSWORD=cibackup/' .env
+          sed -i 's/^GPUVISTA_WEB_PORT=.*/GPUVISTA_WEB_PORT=18081/' .env
+          echo 'GPUVISTA_IMAGE=gpuvista-oss:local' >> .env
+          echo 'BLOOD_BROWSER_TOKEN=ci-test-token' >> .env
+          docker compose --profile html config -q
+      - name: Start self-host stack with demo data
+        run: |
+          docker compose --profile html up -d --no-build
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18081/health/ready >/tmp/ready.json 2>/dev/null; then break; fi
+            sleep 2
+          done
+          cat /tmp/ready.json || true
+          curl -fsS http://127.0.0.1:18081/health/ready | grep -q '"schema_version":4'
+          curl -fsS http://127.0.0.1:18081/v1/health | grep -q '"providers":87'
+          curl -fsS http://127.0.0.1:18081/v1/offers?limit=5 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)>=1, d'
+          curl -fsS http://127.0.0.1:18081/health/ready
+      - name: Stop stack
+        if: always()
+        run: docker compose --profile html down -v
+  security:
+    needs: blood
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: License/notice presence
+        run: |
+          test -f LICENSE && test -f NOTICE && test -f THIRD_PARTY_NOTICES.md && test -f TRADEMARK.md && test -f DCO
+          test -f licenses/Apache-2.0.txt && test -f licenses/MIT-blood.txt && test -f licenses/MIT-blood-browser.txt
+          test -f licenses/OFL-IBM-Plex.txt && test -f licenses/OFL-Instrument-Serif.txt
+      - name: Trivy filesystem scan
+        run: |
+          docker run --rm -v "$PWD:/p" -v trivy-cache:/root/.cache/trivy aquasec/trivy:latest \
+            fs --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 /p
+      - name: Secret scan (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/p" zricethezav/gitleaks:latest detect \
+            --source /p --no-git --redact --exit-code 1 --config /p/.gitleaks.toml
+      - name: SBOM (SPDX JSON)
+        run: |
+          docker run --rm -v "$PWD:/p" -v syft-cache:/root/.cache/syft anchore/syft:latest \
+            dir:/p -o spdx-json > gpuvista-sbom.spdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpuvista-sbom
+          path: gpuvista-sbom.spdx.json
+  image:
+    needs: [blood, smoke, selfhost, security]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/madewithblood/gpuvista-oss
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha,format=long
+      - name: Build and push multi-arch image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Trivy image scan
+        run: |
+          docker run --rm aquasec/trivy:latest image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            ghcr.io/madewithblood/gpuvista-oss@${{ steps.build.outputs.digest }}
+      - name: Image SBOM (CycloneDX JSON)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v syft-cache:/root/.cache/syft anchore/syft:latest \
+            ghcr.io/madewithblood/gpuvista-oss@${{ steps.build.outputs.digest }} -o cyclonedx-json > gpuvista-image-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpuvista-image-sbom
+          path: gpuvista-image-sbom.cdx.json

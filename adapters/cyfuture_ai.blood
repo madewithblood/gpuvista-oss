@@ -1,0 +1,179 @@
+/// Cyfuture AI public plan list (whole-instance INR per hour).
+namespace gpuvista.adapters
+
+pub const CYFUTURE_PLANS_URL: str = "https://api.cyfuture.ai/v1/planslist"
+
+priv fn cyfuture_ai_val_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f: f64 = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 { return Option<f64>.None }
+            let f: f64 = std.num.parse_f64(t) catch { _ => return Option<f64>.None }
+            finite(f)
+        }
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn cyfuture_ai_key_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => cyfuture_ai_val_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn cyfuture_ai_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn cyfuture_ai_word_byte(b: u8) -> bool {
+    cyfuture_ai_is_digit(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Only NVIDIA / AMD plan names are GPU offers in our catalogue.
+priv fn cyfuture_ai_is_gpu_brand(model: str) -> bool {
+    let lm = std.text.lower(model)
+    if std.text.starts_with(lm, "nvidia") {
+        if lm.len() == 6 { return true }
+        return !cyfuture_ai_word_byte(lm.byte(6))
+    }
+    if std.text.starts_with(lm, "amd") {
+        if lm.len() == 3 { return true }
+        return !cyfuture_ai_word_byte(lm.byte(3))
+    }
+    false
+}
+
+/// First "<number> x" token in the model name (case-insensitive) is the GPU count.
+priv fn cyfuture_ai_count_from_model(model: str) -> Option<u64> {
+    let n = model.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        if cyfuture_ai_is_digit(model.byte(i)) {
+            let val: u64 = 0
+            let j: u64 = i
+            loop {
+                if j >= n { break }
+                let b: u8 = model.byte(j)
+                if cyfuture_ai_is_digit(b) {
+                    val = val * 10 + (b - 48).to_u64()
+                    j = j + 1
+                } else { break }
+            }
+            let k: u64 = j
+            loop {
+                if k >= n { break }
+                let wb: u8 = model.byte(k)
+                if wb == 32 || wb == 9 || wb == 10 || wb == 13 {
+                    k = k + 1
+                } else { break }
+            }
+            if k < n {
+                let xb: u8 = model.byte(k)
+                if xb == 120 || xb == 88 { return .Some(val) }
+            }
+        }
+        continue(i + 1)
+    }
+    Option<u64>.None
+}
+
+priv fn cyfuture_ai_round3(v: f64) -> f64 {
+    let scaled = v * 1000.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t = r.to_i64()
+    let t2: i64 = t
+    let out: f64 = t2.to_f64()
+    out / 1000.0
+}
+
+priv fn cyfuture_ai_parse_item(item: std.json.Value, ctx: FetchCtx) -> Option<gpuvista.domain.Offer> {
+    let model: str = match json_text(item, "model_name") { .Some(s) => s, .None => "" }
+    if !cyfuture_ai_is_gpu_brand(model) {
+        return Option<gpuvista.domain.Offer>.None
+    }
+    let key = match gpuvista.domain.gpu_key_for(model) {
+        .Some(k) => k,
+        .None => return Option<gpuvista.domain.Offer>.None
+    }
+    let gid = match json_text(item, "gid") {
+        .Some(s) => s,
+        .None => return Option<gpuvista.domain.Offer>.None
+    }
+    let sku = "${ctx.slug}:${gid}"
+
+    let gpus: u64 = match cyfuture_ai_count_from_model(model) {
+        .Some(n) => if n >= 1 { n } else { 1 },
+        .None => 1
+    }
+
+    // No verified USD-per-INR rate is carried by FetchCtx, so the INR figures
+    // (cyf_hr etc.) stay in currency/raw and USD price fields remain unknown.
+    let vram_total = cyfuture_ai_key_f64(item, "compute_memory_gb")
+    let host_ram = cyfuture_ai_key_f64(item, "instance_memory")
+    let net = cyfuture_ai_key_f64(item, "network_bandwidth_gbps")
+    let vcpu_val = cyfuture_ai_key_f64(item, "vcpu")
+    let vcpus: Option<u64> = match vcpu_val {
+        .Some(v) => .Some(v.to_u64()),
+        .None => Option<u64>.None
+    }
+    let memory_per_gpu: Option<f64> = match vram_total {
+        .Some(v) => .Some(cyfuture_ai_round3(v / gpus.to_f64())),
+        .None => Option<f64>.None
+    }
+
+    let instance_name: str = match json_text(item, "instance_name") { .Some(s) => s, .None => "" }
+    let config_label: str = if model.len() > 0 {
+        model.clone()
+    } else if instance_name.len() > 0 {
+        instance_name
+    } else {
+        sku.clone()
+    }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config_label)
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = gpus
+    o.per_gpu_usd_h = Option<f64>.None
+    o.total_usd_h = Option<f64>.None
+    o.currency = "INR"
+    o.fx_rate = 1.0
+    o.billing = .OnDemand
+    o.vcpus = vcpus
+    o.ram_gb = host_ram
+    o.memory_per_gpu_gb = memory_per_gpu
+    o.total_vram_gb = vram_total
+    o.network_bandwidth_gbps = net
+    o.available_bool = Option<bool>.None
+    o.availability_known = false
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    .Some(o)
+}
+
+priv fn cyfuture_ai_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_array() {
+        return offers
+    }
+    for i in 0..raw.len() {
+        if raw.at_view(i) is .Some(item) {
+            if item.is_object() {
+                match cyfuture_ai_parse_item(item, ctx) {
+                    .Some(o) => offers.push(move o),
+                    .None => ()
+                }
+            }
+        }
+    }
+    offers
+}
+
+pub fn cyfuture_ai_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(CYFUTURE_PLANS_URL, [])?
+    cyfuture_ai_parse(raw, ctx)
+}

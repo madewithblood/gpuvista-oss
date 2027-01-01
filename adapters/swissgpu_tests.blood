@@ -1,0 +1,20 @@
+namespace gpuvista.adapters
+
+test "swissgpu parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"prices_usd":{"H100 80GB":2.5,"NVIDIA L40S":"1.20","Mystery Card":9.0,"RTX 4090":"N/A"},"prices":{"H100 80GB":3.0}}"#)?
+    let ctx = FetchCtx.new("SwissGPU", "swissgpu", "", "")
+    let offers = swissgpu_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "swissgpu-h100-80gb"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].config_label == "1x H100 80GB (SwissGPU)"
+    let .Some(per0) = offers[0].per_gpu_usd_h else { return }
+    assert per0 == 2.5
+    assert offers[0].country_code == .Some("CH")
+    assert offers[0].datacenter_code == .Some("CH")
+    assert offers[0].source == "api:swissgpu"
+    assert offers[1].sku == "swissgpu-l40s-48gb"
+    let .Some(per1) = offers[1].per_gpu_usd_h else { return }
+    assert per1 == 1.2
+    assert offers[1].raw_json.len() > 10
+}

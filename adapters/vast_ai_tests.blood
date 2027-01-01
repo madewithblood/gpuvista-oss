@@ -1,0 +1,62 @@
+namespace gpuvista.adapters
+
+test "vast_ai parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"offers":[{"id":101,"gpu_name":"NVIDIA H100 SXM","gpu_frac":1.0,"num_gpus":2,"dph_total":4.0,"gpu_ram":81920,"cpu_ram":262144,"cpu_cores":32,"geolocation":"California, US","rentable":true,"is_bid":false},{"id":102,"gpu_name":"NVIDIA H100 SXM","gpu_frac":0.125,"num_gpus":8,"dph_total":8.0},{"id":101,"gpu_name":"NVIDIA H100 SXM","gpu_frac":1.0,"num_gpus":2,"dph_total":9.0},{"id":103,"gpu_name":"NVIDIA L40S","gpu_frac":1,"num_gpus":2,"dph_base":1.6,"gpu_ram":49152,"cpu_ram":65536,"geolocation":"Berlin","rentable":false,"is_bid":true},{"id":104,"gpu_name":"NVIDIA RTX 4090","gpu_frac":1,"num_gpus":1,"min_bid":0.35,"rentable":true,"is_bid":false},{"id":105,"gpu_name":"Unknown Silly","gpu_frac":1,"num_gpus":1,"dph_total":1.0}]}"#)?
+    let ctx = FetchCtx.new("Vast.ai", "vast_ai", "", "")
+    let offers = vast_ai_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].sku == "vast_ai-101"
+    assert offers[0].config_label == "2x NVIDIA H100 SXM"
+    assert offers[0].gpu_count == 2
+    assert offers[0].billing == .OnDemand
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.0
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 4.0
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(m0) = offers[0].memory_per_gpu_gb else { return }
+    assert m0 == 80.0
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 160.0
+    let .Some(r0) = offers[0].ram_gb else { return }
+    assert r0 == 256.0
+    assert offers[0].vcpus == .Some(32)
+    assert offers[0].region_label == .Some("California")
+    assert offers[0].country_code == .Some("US")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].source == "api:vast_ai"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "vast_ai-103"
+    assert offers[1].config_label == "2x NVIDIA L40S"
+    assert offers[1].billing == .Spot
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.8
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    assert t1 == 1.6
+    let .Some(m1) = offers[1].memory_per_gpu_gb else { return }
+    assert m1 == 48.0
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 96.0
+    let .Some(r1) = offers[1].ram_gb else { return }
+    assert r1 == 64.0
+    assert offers[1].region_label == .Some("Berlin")
+    assert offers[1].country_code.is_none()
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].stock_label == .Some("out_of_stock")
+
+    assert offers[2].sku == "vast_ai-104"
+    assert offers[2].billing == .OnDemand
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 0.35
+    let .Some(k2) = offers[2].gpu_model_key else { return }
+    assert k2 == "rtx-4090-24gb"
+    assert offers[2].memory_per_gpu_gb.is_none()
+    let .Some(v2) = offers[2].total_vram_gb else { return }
+    assert v2 == 24.0
+    assert offers[2].vcpus.is_none()
+}

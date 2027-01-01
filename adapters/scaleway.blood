@@ -1,0 +1,172 @@
+/// Scaleway GPU instance prices from the public Product Catalog API (no key).
+/// GET https://api.scaleway.com/product-catalog/v2alpha1/public-catalog/products
+/// Prices are per minute in EUR/USD; only active GPU instance SKUs are kept.
+namespace gpuvista.adapters
+
+pub const SCALEWAY_URL: str = "https://api.scaleway.com/product-catalog/v2alpha1/public-catalog/products"
+priv const SCALEWAY_EUR_USD: f64 = 1.08
+
+priv fn scaleway_num_value(v: std.json.Value) -> Option<f64> {
+    let direct = v.as_f64()
+    if direct is .Some(x) { return finite(x) }
+    match v {
+        .Str { value } => {
+            let s = value.trim()
+            if s.len() == 0 || s.eq("N/A") { return Option<f64>.None }
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn scaleway_retail_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view("price") {
+        .Some(price) => match price.get_view("retail_price") {
+            .Some(retail) => match retail.get_view(key) {
+                .Some(v) => scaleway_num_value(v),
+                .None => Option<f64>.None,
+            },
+            .None => Option<f64>.None,
+        },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn scaleway_retail_text(item: std.json.Value, key: str) -> Option<str> {
+    match item.get_view("price") {
+        .Some(price) => match price.get_view("retail_price") {
+            .Some(retail) => json_text(retail, key),
+            .None => Option<str>.None,
+        },
+        .None => Option<str>.None,
+    }
+}
+
+priv fn scaleway_nested_text(item: std.json.Value, outer: str, key: str) -> Option<str> {
+    match item.get_view(outer) {
+        .Some(obj) => json_text(obj, key),
+        .None => Option<str>.None,
+    }
+}
+
+priv fn scaleway_is_gpu_name(low: str) -> bool {
+    std.text.contains(low, "h100") ||
+    std.text.contains(low, "h200") ||
+    std.text.contains(low, "b200") ||
+    std.text.contains(low, "l4") ||
+    std.text.contains(low, "l40") ||
+    std.text.contains(low, "a100") ||
+    std.text.contains(low, "a40") ||
+    std.text.contains(low, "a30") ||
+    std.text.contains(low, "rtx") ||
+    std.text.contains(low, "gpu")
+}
+
+priv fn scaleway_count_from_name(name: str) -> u64 {
+    let parts = name.split("-")
+    if parts.len() < 3 { return 1 }
+    for i in 1..(parts.len() - 1) {
+        let seg = parts[i]
+        if seg.len() == 0 { continue }
+        let all_digits = true
+        for j in 0..seg.len() {
+            let b = seg.byte(j)
+            if b < '0' || b > '9' {
+                all_digits = false
+                break
+            }
+        }
+        if all_digits {
+            let n = std.num.parse_u64(seg) catch { _ => 0 }
+            if n >= 1 { return n }
+        }
+    }
+    1
+}
+
+priv fn scaleway_push_item(mut offers: Vec<gpuvista.domain.Offer>, item: std.json.Value, ctx: FetchCtx) {
+    let status = json_text(item, "status") ?? ""
+    if status.eq("retired") { return }
+    let category = json_text(item, "product_category") ?? ""
+    if !category.eq("Instance") { return }
+    let name = json_text(item, "product") ?? ""
+    let low = std.text.lower(name)
+    if !scaleway_is_gpu_name(low) { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(name) else { return }
+
+    let n = scaleway_count_from_name(name)
+    let cur0 = scaleway_retail_text(item, "currency_code") ?? ""
+    let cur_raw = if cur0.len() == 0 { "EUR" } else { cur0 }
+    let cur = std.text.upper(cur_raw)
+    if !(cur == "EUR" || cur == "USD") { return }
+    let fx = if cur == "USD" { 1.0 } else { SCALEWAY_EUR_USD }
+
+    let units = scaleway_retail_num(item, "units") ?? 0.0
+    let nanos = scaleway_retail_num(item, "nanos") ?? 0.0
+    let per_min = units + nanos / 1_000_000_000.0
+    let uom0 = scaleway_nested_text(item, "unit_of_measure", "unit") ?? ""
+    let uom = if uom0.len() == 0 { "minute" } else { uom0 }
+    let total_raw = if uom == "hour" { per_min * fx } else { per_min * 60.0 * fx }
+    let per_raw = gpuvista.domain.round_usd(total_raw / n.to_f64())
+    if per_raw <= 0.0 || per_raw > 1000.0 { return }
+
+    let zone = scaleway_nested_text(item, "locality", "zone") ?? ""
+    let sku_part0 = json_text(item, "sku") ?? ""
+    let sku_part = if sku_part0.len() == 0 { name.clone() } else { sku_part0 }
+    let sku = "scaleway-${sku_part}"
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, name.clone())
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = n
+    o.per_gpu_usd_h = .Some(per_raw)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(total_raw))
+    o.currency = "USD"
+    o.fx_rate = SCALEWAY_EUR_USD
+    let dc: Option<str> = if zone.len() > 0 { .Some(zone) } else { .None }
+    o.datacenter_code = dc
+    o.country_code = .Some("FR")
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn scaleway_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    match raw.get_view("products") {
+        .Some(products) => {
+            if products.is_array() {
+                for i in 0..products.len() {
+                    if products.at_view(i) is .Some(item) {
+                        scaleway_push_item(mut offers, item, ctx)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn scaleway_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    for page in 1..20 {
+        let url = "${SCALEWAY_URL}?page_size=500&page=${page}"
+        let data = get_json(url, []) catch { _ => break }
+        match data.get_view("products") {
+            .Some(products) => {
+                if !products.is_array() { break }
+                let count = products.len()
+                if count == 0 { break }
+                for i in 0..count {
+                    if products.at_view(i) is .Some(item) {
+                        scaleway_push_item(mut offers, item, ctx)
+                    }
+                }
+                if count < 500 { break }
+            },
+            .None => break
+        }
+    }
+    offers
+}

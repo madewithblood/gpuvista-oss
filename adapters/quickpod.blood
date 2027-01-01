@@ -1,0 +1,67 @@
+/// QuickPod marketplace GPU price feed (no key).
+/// GET https://api.quickpod.org/gpupricing?occupied=1
+/// Returns per-model min/max hourly USD prices and available/total counts.
+namespace gpuvista.adapters
+
+pub const QUICKPOD_URL: str = "https://api.quickpod.org/gpupricing?occupied=1"
+
+priv fn quickpod_count(item: std.json.Value, key: str) -> u64 {
+    match num_field(item, key) {
+        .Some(v) => if v > 0.0 { v.to_u64() } else { 0 },
+        .None => 0,
+    }
+}
+
+priv fn quickpod_offer(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let gpu_name = json_text(item, "gpu_name") ?? ""
+    if gpu_name.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(gpu_name) else { return }
+
+    let min_v = num_field(item, "min") ?? 0.0
+    let max_v = num_field(item, "max") ?? 0.0
+    let raw_price = if min_v > 0.0 { min_v } else if max_v > 0.0 { max_v } else { 0.0 }
+    let .Some(per) = clean_price(.Some(raw_price)) else { return }
+
+    let avail = quickpod_count(item, "available")
+    let total = quickpod_count(item, "total")
+    let part = slug_part(gpu_name)
+    let sku = if part.len() > 0 { "quickpod:${part}" } else { "quickpod:row-${idx}" }
+    let mem = vram_for_key(.Some(key.clone()))
+    let stock = "${avail}/${total} available"
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, gpu_name.clone())
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = 1
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(per)
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = mem
+    o.billing = .OnDemand
+    o.available_bool = .Some(avail > 0)
+    o.availability_known = true
+    o.stock_label = .Some(stock)
+    o.capacity_available = .Some(avail)
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some("https://www.quickpod.io/pricing")
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn quickpod_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if !raw.is_array() { return offers }
+    for i in 0..raw.len() {
+        if raw.at_view(i) is .Some(item) {
+            quickpod_offer(item, ctx, i, mut offers)
+        }
+    }
+    offers
+}
+
+pub fn quickpod_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(QUICKPOD_URL, [])?
+    quickpod_parse(raw, ctx)
+}

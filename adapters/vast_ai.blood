@@ -1,0 +1,263 @@
+/// Vast.ai whole-machine marketplace offers from the bundles API (optional Bearer key).
+namespace gpuvista.adapters
+
+pub const VAST_AI_URL: str = "https://console.vast.ai/api/v0/bundles/"
+
+pub const VAST_AI_MODELS: [str; 21] = [
+    "H100 SXM", "H100 NVL", "H200", "B200", "B300", "A100 SXM4", "A100 PCIE",
+    "L40S", "A40", "RTX 4090", "RTX 5090", "RTX 3090", "RTX 4080S",
+    "RTX 5070 Ti", "RTX 5080", "RTX PRO 6000 WS", "RTX PRO 6000 S",
+    "RTX PRO 6000 Max-Q", "RTX 6000Ada", "RTX PRO 4500", "RTX PRO 4000",
+]
+
+priv fn vast_ai_num_value(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(x) => finite(x),
+        .None => match v.as_str_view() {
+            .Some(s) => {
+                let trimmed = std.text.trim(s)
+                if trimmed.len() == 0 { return .None }
+                let f = std.num.parse_f64(trimmed) catch { _ => return .None }
+                finite(f)
+            }
+            .None => Option<f64>.None,
+        },
+    }
+}
+
+priv fn vast_ai_num_at(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => vast_ai_num_value(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn vast_ai_positive_int(item: std.json.Value, key: str) -> Option<u64> {
+    match vast_ai_num_at(item, key) {
+        .Some(f) => if f < 1.0 { Option<u64>.None } else { .Some(f.to_u64()) },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn vast_ai_truthy(item: std.json.Value, key: str) -> bool {
+    match item.get_view(key) {
+        .Some(v) => match v {
+            .Null => false,
+            .Bool { value } => value,
+            .Number { value } => {
+                let parsed = std.num.parse_f64(value.text) catch { _ => 1.0 }
+                parsed != 0.0
+            }
+            .Str { value } => value.len() > 0,
+            .List { items } => items.len() > 0,
+            .Object { keys, .. } => keys.len() > 0,
+        },
+        .None => false,
+    }
+}
+
+priv fn vast_ai_part_allowed(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45
+}
+
+priv fn vast_ai_slug_part(value: str) -> str {
+    let lower = std.text.lower(value)
+    let raw = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if vast_ai_part_allowed(b) {
+            if pending { raw.push("-") }
+            pending = false
+            raw.push(lower[i..i + 1])
+        } else {
+            pending = true
+        }
+    }
+    let start = 0
+    while start < raw.len() && raw.byte(start) == 45 { start += 1 }
+    let end = raw.len()
+    while end > start && raw.byte(end - 1) == 45 { end -= 1 }
+    raw[start..end].clone()
+}
+
+priv fn vast_ai_round2(x: f64) -> f64 {
+    let scaled = x * 100.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    r.to_i64().to_f64() / 100.0
+}
+
+priv fn vast_ai_where(geo: str) -> (Option<str>, Option<str>) {
+    let text = std.text.trim(geo)
+    if text.len() == 0 { return (Option<str>.None, Option<str>.None) }
+    let comma: Option<u64> = Option<u64>.None
+    for i in 0..text.len() {
+        if text.byte(i) == 44 { comma = .Some(i) }
+    }
+    match comma {
+        .Some(pos) => {
+            let region_text = std.text.trim(text[0..pos])
+            let cc_raw = std.text.trim(text[pos + 1..text.len()])
+            let region_opt: Option<str> = if region_text.len() > 0 { .Some(region_text) } else { Option<str>.None }
+            let cc_opt: Option<str> = if cc_raw.len() > 0 { .Some(std.text.upper(cc_raw)) } else { Option<str>.None }
+            (region_opt, cc_opt)
+        }
+        .None => (.Some(text), Option<str>.None),
+    }
+}
+
+priv fn vast_ai_vram_for(key: Option<str>, gpus: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * gpus.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn vast_ai_collect(
+    payload: std.json.Value,
+    ctx: FetchCtx,
+    force_spot: bool,
+    mut seen: Set<str>,
+    mut offers: Vec<gpuvista.domain.Offer>,
+) {
+    if !payload.is_object() { return }
+    let offers_opt = payload.get_view("offers")
+    let .Some(rows) = offers_opt else { return }
+    if !rows.is_array() || rows.len() == 0 { return }
+
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(item) {
+            if !item.is_object() { continue }
+            let frac = vast_ai_num_at(item, "gpu_frac")
+            match frac {
+                .Some(f) => if f > 0.0 && f < 1.0 { continue },
+                .None => ()
+            }
+            let oid_view = item.get_view("id")
+            let .Some(oid_raw) = oid_view else { continue }
+            if oid_raw.is_null() { continue }
+            let oid_text = match json_text(item, "id") {
+                .Some(t) => t,
+                .None => continue,
+            }
+            if seen.contains(oid_text.clone()) { continue }
+            let inserted = seen.insert(oid_text.clone())
+            let _ = inserted
+
+            let gpu_name = json_text(item, "gpu_name") ?? ""
+            let key_gpu = gpuvista.domain.gpu_key_for(gpu_name)
+            if key_gpu is .None { continue }
+
+            let gpus_opt = vast_ai_positive_int(item, "num_gpus")
+            let gpus: u64 = match gpus_opt { .Some(n) => n, .None => 1 }
+
+            let total_opt: Option<f64> = match vast_ai_num_at(item, "dph_total") {
+                .Some(t) => .Some(t),
+                .None => match vast_ai_num_at(item, "dph_base") {
+                    .Some(b) => if b != 0.0 { .Some(b) } else { vast_ai_num_at(item, "min_bid") },
+                    .None => vast_ai_num_at(item, "min_bid"),
+                },
+            }
+            let per_candidate = per_gpu(total_opt, gpus)
+            let per: Option<f64> = match per_candidate {
+                .Some(p) => if p > 0.0 && p <= 1000.0 { .Some(p) } else { Option<f64>.None },
+                .None => Option<f64>.None,
+            }
+            let .Some(per_v) = per else { continue }
+            let total: Option<f64> = total_opt
+
+            let per_card_gb: Option<f64> = match vast_ai_num_at(item, "gpu_ram") {
+                .Some(mb) => .Some(mb / 1024.0),
+                .None => Option<f64>.None,
+            }
+            let vram: Option<f64> = match per_card_gb {
+                .Some(pc) => .Some(vast_ai_round2(pc * gpus.to_f64())),
+                .None => vast_ai_vram_for(key_gpu.clone(), gpus),
+            }
+            let ram_gb: Option<f64> = match vast_ai_num_at(item, "cpu_ram") {
+                .Some(mb) => .Some(vast_ai_round2(mb / 1024.0)),
+                .None => Option<f64>.None,
+            }
+            let geo = json_text(item, "geolocation") ?? ""
+            let (region_opt, cc_opt) = vast_ai_where(geo)
+
+            let available_opt: Option<bool> = match item.get_view("rentable") {
+                .Some(v) => v.as_bool(),
+                .None => Option<bool>.None,
+            }
+            let stock_opt: Option<str> = match available_opt {
+                .Some(true) => .Some("in_stock"),
+                .Some(false) => .Some("out_of_stock"),
+                .None => Option<str>.None,
+            }
+            let known = available_opt.is_some()
+            let is_bid = vast_ai_truthy(item, "is_bid")
+            let billing: gpuvista.domain.Billing = if force_spot { .Spot } else if is_bid { .Spot } else { .OnDemand }
+
+            let key_text = match key_gpu.clone() { .Some(k) => k, .None => "" }
+            let label_name = if gpu_name.len() > 0 { gpu_name.clone() } else { key_text.clone() }
+            let label = "${gpus}x ${label_name}"
+            let oid_part = vast_ai_slug_part(oid_text)
+            let sku = "${ctx.slug}-${oid_part}"
+            let vcpus = vast_ai_positive_int(item, "cpu_cores")
+
+            let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, label)
+            o.gpu_model_key = key_gpu.clone()
+            o.gpu_count = gpus
+            o.per_gpu_usd_h = .Some(per_v)
+            o.total_usd_h = total
+            o.currency = "USD"
+            o.billing = billing
+            o.vcpus = vcpus
+            o.ram_gb = ram_gb
+            o.total_vram_gb = vram
+            o.memory_per_gpu_gb = per_card_gb
+            o.region_label = region_opt.clone()
+            o.country_code = cc_opt.clone()
+            o.available_bool = available_opt
+            o.availability_known = known
+            o.stock_label = stock_opt.clone()
+            o.source = "api:${ctx.slug}"
+            set_raw(mut o, item)
+            offers.push(move o)
+        }
+    }
+}
+
+priv fn vast_ai_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    vast_ai_collect(raw, ctx, false, mut seen, mut offers)
+    offers
+}
+
+priv fn vast_ai_get(url: str, headers: [(str, str)]) -> Option<std.json.Value> needs { http.Client } {
+    let payload = get_json(url, headers) catch { _ => return Option<std.json.Value>.None }
+    .Some(payload)
+}
+
+pub fn vast_ai_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { AdapterError } {
+    let key = if ctx.api_key.len() > 0 { ctx.api_key.clone() } else { ctx.extra_key.clone() }
+    let headers: [(str, str)] = if key.len() > 0 { [("Authorization", "Bearer ${key}")] } else { [] }
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    let q1 = r#"{"limit":1000}"#
+    let url1 = ""
+    std.url.push_with_query(mut url1, VAST_AI_URL, "q", q1)
+    let p1 = get_json_via_curl(url1, headers, "vast_ai")?
+    vast_ai_collect(p1, ctx, false, mut seen, mut offers)
+    let q2 = r#"{"limit":1000,"type":"bid"}"#
+    let url2 = ""
+    std.url.push_with_query(mut url2, VAST_AI_URL, "q", q2)
+    let p2 = get_json_via_curl(url2, headers, "vast_ai")?
+    vast_ai_collect(p2, ctx, true, mut seen, mut offers)
+    offers
+}

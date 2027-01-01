@@ -1,0 +1,46 @@
+namespace gpuvista.domain
+
+/// Median of a list of finite values, or `None` for an empty list.
+pub fn median_f64(mut xs: Vec<f64>) -> Option<f64> {
+    let n = xs.len()
+    if n == 0 { return .None }
+    xs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    if n % 2 == 1 {
+        .Some(xs[n / 2])
+    } else {
+        let a = xs[n / 2 - 1]
+        let b = xs[n / 2]
+        .Some((a + b) / 2.0)
+    }
+}
+
+/// Two-stage median: per-provider medians, then the median across providers.
+/// `samples` are `(provider_id, per_gpu_usd_h)` pairs.
+pub fn two_stage_median(samples: Vec<(i64, f64)>) -> Option<f64> {
+    if samples.len() == 0 { return .None }
+    let provs: Vec<i64> = []
+    let vals: Vec<Vec<f64>> = []
+    for s in samples {
+        let found: i64 = -1
+        for i in 0..provs.len() {
+            if provs[i] == s.0 { found = i.to_i64(); break }
+        }
+        if found >= 0 {
+            vals[found.to_u64()].push(s.1)
+        } else {
+            provs.push(s.0)
+            let v: Vec<f64> = []
+            v.push(s.1)
+            vals.push(move v)
+        }
+    }
+    let prov_medians: Vec<f64> = []
+    for i in 0..vals.len() {
+        let vv = vals[i].clone()
+        match median_f64(mut vv) {
+            .Some(m) => prov_medians.push(m),
+            .None => (),
+        }
+    }
+    median_f64(mut prov_medians)
+}

@@ -1,0 +1,49 @@
+namespace gpuvista.adapters
+
+test "salad parses priority-picked prices, spillover billing and specs" {
+    let raw = std.json.Value.parse(r#"{"items":[{"id":"gpu-1","name":"NVIDIA RTX 4090","gpu_count":1,"prices":[{"price":"0.44","priority":"low"},{"price":"0.60","priority":"high"}],"min_vcpu":4,"max_vcpu":8,"min_ram":16,"max_ram":32,"min_storage":50,"max_storage":100,"is_high_demand":true},{"id":"gpu-2","name":"NVIDIA H100 80GB","gpu_count":4,"prices":[{"price":"4.0","priority":"low"}],"max_vcpu":32,"max_ram":128,"max_storage":500},{"id":"gpu-3","name":"Pending Card","gpu_count":1,"prices":[{"price":"9.0","priority":"medium"}]}]}"#)?
+    let ctx = FetchCtx.new("Salad", "salad", "test-key", "")
+    let offers = salad_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "gpu-1"
+    assert offers[0].gpu_model_key == .Some("rtx-4090-24gb")
+    assert offers[0].config_label == "NVIDIA RTX 4090"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    let .Some(vcpu0) = offers[0].vcpus else { return }
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    let .Some(st0) = offers[0].storage_gb else { return }
+    assert p0 == 0.6
+    assert t0 == 0.6
+    assert mem0 == 24.0
+    assert vram0 == 24.0
+    assert vcpu0 == 8
+    assert ram0 == 32.0
+    assert st0 == 100.0
+    assert offers[0].stock_label == .Some("high demand")
+    assert offers[0].billing is .OnDemand
+
+    assert offers[1].sku == "gpu-2"
+    assert offers[1].gpu_model_key == .Some("h100-80gb")
+    assert offers[1].gpu_count == 4
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    let .Some(vcpu1) = offers[1].vcpus else { return }
+    assert p1 == 1.0
+    assert t1 == 4.0
+    assert mem1 == 80.0
+    assert vram1 == 320.0
+    assert vcpu1 == 32
+    assert offers[1].billing is .Spot
+    assert offers[1].stock_label is .None
+
+    assert offers[2].sku == "gpu-3"
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 9.0
+    assert offers[2].billing is .OnDemand
+    assert offers[2].raw_json.len() > 10
+}

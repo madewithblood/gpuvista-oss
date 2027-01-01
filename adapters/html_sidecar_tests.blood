@@ -1,0 +1,62 @@
+namespace gpuvista.adapters
+
+test "html sidecar parses rows, normalizes gpu keys and drops unknown or unpriced rows" {
+    let raw = std.json.Value.parse(r#"{"url":"https://example.test/pricing","status":200,"data":{"offers":[
+        {"sku":"b200-8x","gpu":"NVIDIA B200 Blackwell","gpu_count":8,"per_gpu_usd_h":5.42,"total_usd_h":43.36,"billing":"on_demand","label":"B200 8x on-demand","region":"","country":"","available":true,"availability_known":true,"stock":"","capacity":null,"url":"https://example.test/pricing","memory_gb":null},
+        {"sku":"unknown-1","gpu":"Mystery GPU 9000","gpu_count":1,"per_gpu_usd_h":1.0,"total_usd_h":1.0,"billing":"on_demand","label":"Unknown","region":"","country":"","available":null,"availability_known":false,"stock":"","capacity":null,"url":"","memory_gb":null},
+        {"sku":"h100-spot","gpu":"H100","gpu_count":2,"per_gpu_usd_h":2.5,"total_usd_h":5.0,"billing":"spot","label":"H100 2x spot","region":"us-east","country":"US","available":null,"availability_known":false,"stock":"","capacity":4,"url":"https://example.test/h100","memory_gb":80},
+        {"sku":"bad-price","gpu":"H100","gpu_count":1,"per_gpu_usd_h":0,"total_usd_h":0,"billing":"on_demand","label":"Bad","region":"","country":"","available":null,"availability_known":false,"stock":"","capacity":null,"url":"","memory_gb":null}
+    ]}}"#)?
+    let ctx = FetchCtx.new("Example", "example-provider", "", "http://blood-browser:9222")
+    let offers = html_sidecar_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "example-provider:b200-8x"
+    assert offers[0].gpu_model_key == .Some("b200-180gb")
+    assert offers[0].gpu_count == 8u64
+    assert offers[0].billing == .OnDemand
+    assert offers[0].currency == "USD"
+    assert offers[0].fx_rate == 1.0
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].source == "html:example-provider"
+    let .Some(per0) = offers[0].per_gpu_usd_h else { return }
+    assert per0 == 5.42
+    let .Some(total0) = offers[0].total_usd_h else { return }
+    assert total0 == 43.36
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 180.0
+    let .Some(tv0) = offers[0].total_vram_gb else { return }
+    assert tv0 == 1440.0
+
+    assert offers[1].sku == "example-provider:h100-spot"
+    assert offers[1].gpu_model_key == .Some("h100-80gb")
+    assert offers[1].billing == .Spot
+    assert offers[1].availability_known == false
+    assert offers[1].available_bool == .None
+    assert offers[1].region_label == .Some("us-east")
+    assert offers[1].country_code == .Some("US")
+    assert offers[1].capacity_available == .Some(4u64)
+    assert offers[1].offer_url == .Some("https://example.test/h100")
+    let .Some(total1) = offers[1].total_usd_h else { return }
+    assert total1 == 5.0
+}
+
+test "html sidecar roster covers all 43 static providers and 87 total providers" {
+    let ps = gpuvista.domain.all_providers()
+    assert ps.len() == 87
+    let keyless: u64 = 0
+    let keyed: u64 = 0
+    let html: u64 = 0
+    for p in ps {
+        if p.api_kind.eq("keyless_json") { keyless += 1 }
+        else if p.api_kind.eq("keyed_json") { keyed += 1 }
+        else if p.api_kind.eq("html_sidecar") {
+            html += 1
+            assert html_page_for(p.slug) is .Some(_)
+        }
+    }
+    assert keyless == 37
+    assert keyed == 7
+    assert html == 43
+    assert implemented_count() == 87
+}

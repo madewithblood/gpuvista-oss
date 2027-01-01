@@ -1,0 +1,18 @@
+/// GPUVista — Blood workspace (Milestone 1: Core GPU Platform).
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "domain",
+        "adapters",
+        "store",
+        "pipeline",
+        "api",
+        "app",
+        "tools/pgspike",
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

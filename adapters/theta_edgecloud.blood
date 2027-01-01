@@ -1,0 +1,132 @@
+/// Theta EdgeCloud public VM list (no key).
+/// GET https://api.thetaedgecloud.com/resource/vm/list
+/// price_hour is US cents for the whole VM; divide by 100 and GPU count.
+namespace gpuvista.adapters
+
+pub const THETA_EDGECLOUD_URL: str = "https://api.thetaedgecloud.com/resource/vm/list"
+
+priv fn theta_value_num(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            let f = std.num.parse_f64(value.text) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        .Str { value } => {
+            let s = std.text.trim(value)
+            if s.len() == 0 || s.eq("N/A") { return Option<f64>.None }
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn theta_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => theta_value_num(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn theta_positive_int(item: std.json.Value, key: str) -> Option<u64> {
+    match theta_num(item, key) {
+        .Some(f) => if f >= 1.0 && f < 1024.0 { .Some(f.to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn theta_first_text(v: std.json.Value, keys: [str]) -> Option<str> {
+    for k in keys {
+        let t = json_text(v, k) ?? ""
+        if t.len() > 0 { return .Some(t) }
+    }
+    Option<str>.None
+}
+
+priv fn theta_items(raw: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let body = raw.get("body") catch { _ => std.json.Value.Null }
+    if body.is_array() {
+        for i in 0..body.len() {
+            if body.at_view(i) is .Some(it) { out.push(it.to_owned()) }
+        }
+    } else if body.is_object() {
+        match body {
+            .Object { keys, values } => {
+                let n = std.num.min<u64>(keys.len(), values.len())
+                for i in 0..n {
+                    if values.get(i).is_array() {
+                        let arr = values.get(i).clone()
+                        for j in 0..arr.len() {
+                            if arr.at_view(j) is .Some(it) { out.push(it.to_owned()) }
+                        }
+                        return out
+                    }
+                }
+            },
+            _ => ()
+        }
+    }
+    out
+}
+
+priv fn theta_item(item: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let res = item.get("resources") catch { _ => std.json.Value.Null }
+    let gpu_opt = theta_first_text(res, ["gpu_model", "gpu model"])
+    let raw_name = match gpu_opt {
+        .Some(s) => s,
+        .None => json_text(item, "name") ?? "",
+    }
+    let .Some(key) = gpuvista.domain.gpu_key_for(raw_name) else { return }
+    let n = theta_positive_int(res, "gpu") ?? 0
+    let cents = theta_num(item, "price_hour")
+    let .Some(cents_v) = cents else { return }
+    if n == 0 || !(cents_v > 0.0) { return }
+    let total = gpuvista.domain.round_usd(cents_v / 100.0)
+    let per = gpuvista.domain.round_usd((cents_v / 100.0) / n.to_f64())
+    if !(per > 0.0) || per > 1000.0 { return }
+
+    let cpu_v: Option<u64> = match theta_num(res, "cpu") {
+        .Some(c) => if c >= 0.0 { .Some((c / 1000.0).to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+    let ram_v: Option<f64> = match theta_num(res, "mem") {
+        .Some(m) => .Some(std.f64.round((m / 1024.0) * 100.0) / 100.0),
+        .None => Option<f64>.None,
+    }
+    let storage = theta_num(res, "storage")
+
+    let id_text = json_text(item, "id") ?? ""
+    let name_text = json_text(item, "name") ?? ""
+    let name_part = if name_text.len() > 0 { name_text } else { "Theta" }
+    let sku = "theta-${id_text}"
+    let config = "${n}x ${key} (${name_part})"
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = n
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(total)
+    o.vcpus = cpu_v
+    o.ram_gb = ram_v
+    o.storage_gb = storage
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn theta_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let items = theta_items(raw)
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        theta_item(item, ctx, mut offers)
+    }
+    offers
+}
+
+pub fn theta_edgecloud_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(THETA_EDGECLOUD_URL, [])?
+    theta_parse(raw, ctx)
+}

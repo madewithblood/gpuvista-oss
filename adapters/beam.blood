@@ -1,0 +1,133 @@
+/// Beam public GPU market pricing (no key).
+/// GET https://www.beam.cloud/pricing -> extract Next buildId ->
+/// GET https://www.beam.cloud/_next/data/<buildId>/pricing.json
+/// pageProps.market.gpus (on-demand) and .spot list machine.price per GPU/hour.
+namespace gpuvista.adapters
+
+pub const BEAM_PRICING_URL: str = "https://www.beam.cloud/pricing"
+
+priv fn beam_get_text(url: str) -> str needs { http.Client } fails { AdapterError } {
+    let req = http.ClientRequest.get(url)
+    req = req.with_header("User-Agent", "GPUVista/1.0 (+https://gpuvista.com)") catch {
+        _ => fail .Invalid { message: "invalid user-agent header" },
+    }
+    req = req.with_header("Accept", "text/html,application/xhtml+xml") catch {
+        _ => fail .Invalid { message: "invalid accept header" },
+    }
+    req = req.with_max_response_bytes(HTTP_MAX_RESPONSE_BYTES)
+    req = req.with_timeout(http_timeout())
+    let resp = http.Client.execute(req) catch {
+        _ => fail .Http { message: "request failed" },
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail .Status { status: resp.status.to_u64(), retry_after: .None }
+    }
+    let text = std.text.from_utf8_slice(resp.body.view_of()) catch {
+        std.Malformed { .. } => fail .Parse { message: "beam pricing html invalid utf-8" },
+    }
+    text
+}
+
+priv fn beam_build_id(html: str) -> Option<str> {
+    let marker = "\"buildId\":\""
+    let start = html.find(marker) catch { _ => return Option<str>.None }
+    let from = start + marker.len()
+    if from >= html.len() { return Option<str>.None }
+    let rest = html[from..html.len()]
+    let end = rest.find("\"") catch { _ => return Option<str>.None }
+    if end == 0 { return Option<str>.None }
+    .Some(rest[0..end].clone())
+}
+
+priv fn beam_offer(item: std.json.Value, billing: gpuvista.domain.Billing, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !item.is_object() { return }
+    let name = json_text(item, "name") ?? ""
+    if name.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(name) else { return }
+    let machine = match item.get_view("machine") {
+        .Some(m) => m.to_owned(),
+        .None => return,
+    }
+    if !machine.is_object() { return }
+    let .Some(per) = clean_price(num_field(machine, "price")) else { return }
+    let count = gpu_count_or_one(num_field(machine, "gpus"))
+    let part = slug_part(name)
+    let sku = if part.len() > 0 {
+        "beam:${billing.as_db()}:${part}"
+    } else {
+        "beam:${billing.as_db()}:row-${idx}"
+    }
+    if seen.contains(sku.clone()) { return }
+    seen.insert(sku.clone())
+
+    let vram = num_field(item, "vramGb")
+    let mem: Option<f64> = match vram {
+        .Some(v) => if v > 0.0 { .Some(v) } else { vram_for_key(.Some(key.clone())) },
+        .None => vram_for_key(.Some(key.clone())),
+    }
+    let config = "${count}x ${name} (${billing.as_db()})"
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = count
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(per * count.to_f64()))
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, count)
+    o.billing = billing
+    o.available_bool = .None
+    o.availability_known = false
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some(BEAM_PRICING_URL)
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn beam_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    let market = match raw.get_view("pageProps") {
+        .Some(pp) => match pp.get_view("market") {
+            .Some(m) => m.to_owned(),
+            .None => return offers,
+        },
+        .None => return offers,
+    }
+    match market.get_view("gpus") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        beam_offer(item, .OnDemand, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    match market.get_view("spot") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        beam_offer(item, .Spot, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn beam_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let html = beam_get_text(BEAM_PRICING_URL)?
+    let .Some(bid) = beam_build_id(html) else {
+        fail .Parse { message: "beam buildId not found in pricing page" }
+    }
+    let url = "https://www.beam.cloud/_next/data/${bid}/pricing.json"
+    let raw = get_json(url, [])?
+    beam_parse(raw, ctx)
+}

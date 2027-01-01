@@ -1,0 +1,50 @@
+namespace gpuvista.adapters
+
+test "empiriolabs_ai parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"data":[{"name":"NVIDIA H100","slug":"h100-sxm","regions":["us-east","eu-west"],"gpu_boxes":[{"n":2,"price_hourly":6.0,"vram_gb":160,"available_count":3,"runtime_specs":{"gpu_memory_gb":160,"cpu_cores":24,"memory_gb":256,"storage_gb":1024}},{"n":4,"price_hourly":"12.0","vram_gb":320,"available_count":0,"runtime_specs":{"gpu_memory_gb":320,"cpu_cores":48,"memory_gb":512,"storage_gb":2048}}]},{"name":"B200","slug":"","regions":[],"gpu_boxes":[{"n":1,"price_hourly":5.0,"runtime_specs":{"gpu_memory_gb":180}}]},{"name":"TPU v5","slug":"tpu","gpu_boxes":[{"n":1,"price_hourly":2.0}]}]}"#)?
+    let ctx = FetchCtx.new("EmpirioLabs AI", "empiriolabs_ai", "", "")
+    let offers = empiriolabs_ai_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "empirio-h100-sxm-x2"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].gpu_count == 2
+    assert offers[0].config_label == "2x NVIDIA H100 (EmpirioLabs)"
+    let .Some(per0) = offers[0].per_gpu_usd_h else { return }
+    assert per0 == 3.0
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 80.0
+    let .Some(tv0) = offers[0].total_vram_gb else { return }
+    assert tv0 == 160.0
+    let .Some(cpu0) = offers[0].vcpus else { return }
+    assert cpu0 == 24
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 256.0
+    let .Some(st0) = offers[0].storage_gb else { return }
+    assert st0 == 1024.0
+    assert offers[0].region_label == .Some("us-east")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    let .Some(cap0) = offers[0].capacity_available else { return }
+    assert cap0 == 3
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].source == "api:empiriolabs_ai"
+
+    assert offers[1].sku == "empirio-h100-sxm-x4"
+    let .Some(per1) = offers[1].per_gpu_usd_h else { return }
+    assert per1 == 3.0
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].availability_known
+    assert offers[1].capacity_available is .None
+    assert offers[1].stock_label == .Some("out_of_stock")
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    assert mem1 == 80.0
+
+    assert offers[2].sku == "empirio-b200-180gb-x1"
+    assert offers[2].gpu_model_key == .Some("b200-180gb")
+    assert offers[2].region_label is .None
+    assert offers[2].available_bool is .None
+    assert !offers[2].availability_known
+    assert offers[2].stock_label is .None
+    assert offers[2].ram_gb is .None
+    assert offers[0].raw_json.len() > 10
+}

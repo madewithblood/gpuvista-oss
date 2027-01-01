@@ -1,0 +1,148 @@
+namespace gpuvista.domain
+
+/// Fresh GPU model catalog row (specs summarized from public hardware knowledge).
+pub struct GpuSpec {
+    pub key: str
+    pub vendor: str
+    pub marketing_name: str
+    pub architecture: str
+    pub release_year: u64
+    pub memory_per_gpu_gb: u64
+    pub memory_type: str
+    pub memory_bandwidth_gbs: u64
+    pub tdp_watts: u64
+    pub form_factor: str
+    pub gpu_class: str
+    pub use_cases: str
+    pub summary: str
+}
+
+/// Fresh GPU catalog for Milestone 1.
+pub fn all_gpu_specs() -> [GpuSpec; 49] {
+    [
+        GpuSpec { key: "h100-80gb", vendor: "NVIDIA", marketing_name: "H100 80GB", architecture: "Hopper", release_year: 2022, memory_per_gpu_gb: 80, memory_type: "HBM3", memory_bandwidth_gbs: 3350, tdp_watts: 700, form_factor: "SXM5 / PCIe", gpu_class: "datacenter", use_cases: "LLM training and inference, HPC", summary: "Flagship Hopper accelerator with NVLink and Transformer Engine support." },
+        GpuSpec { key: "h200-141gb", vendor: "NVIDIA", marketing_name: "H200 141GB", architecture: "Hopper", release_year: 2024, memory_per_gpu_gb: 141, memory_type: "HBM3e", memory_bandwidth_gbs: 4800, tdp_watts: 700, form_factor: "SXM5", gpu_class: "datacenter", use_cases: "Large-model inference, fine-tuning, HPC", summary: "Hopper refresh with more HBM3e capacity and bandwidth for large LLMs." },
+        GpuSpec { key: "b200-180gb", vendor: "NVIDIA", marketing_name: "B200 180GB", architecture: "Blackwell", release_year: 2024, memory_per_gpu_gb: 180, memory_type: "HBM3e", memory_bandwidth_gbs: 8000, tdp_watts: 1000, form_factor: "SXM", gpu_class: "datacenter", use_cases: "Frontier training, reasoning inference", summary: "Blackwell datacenter GPU with fifth-generation NVLink and FP4 support." },
+        GpuSpec { key: "b300-288gb", vendor: "NVIDIA", marketing_name: "B300 288GB", architecture: "Blackwell Ultra", release_year: 2025, memory_per_gpu_gb: 288, memory_type: "HBM3e", memory_bandwidth_gbs: 8000, tdp_watts: 1400, form_factor: "SXM", gpu_class: "datacenter", use_cases: "Long-context inference, agentic AI, training", summary: "Blackwell Ultra GPU with expanded HBM capacity for memory-hungry inference." },
+        GpuSpec { key: "gb200-192gb", vendor: "NVIDIA", marketing_name: "GB200 192GB", architecture: "Blackwell", release_year: 2024, memory_per_gpu_gb: 192, memory_type: "HBM3e", memory_bandwidth_gbs: 8000, tdp_watts: 1200, form_factor: "Grace Blackwell superchip", gpu_class: "datacenter", use_cases: "Rack-scale training and inference", summary: "Blackwell GPU paired with Grace CPU in rack-scale systems." },
+        GpuSpec { key: "gb300-288gb", vendor: "NVIDIA", marketing_name: "GB300 288GB", architecture: "Blackwell Ultra", release_year: 2025, memory_per_gpu_gb: 288, memory_type: "HBM3e", memory_bandwidth_gbs: 8000, tdp_watts: 1400, form_factor: "Grace Blackwell Ultra", gpu_class: "datacenter", use_cases: "Rack-scale AI reasoning and inference", summary: "Blackwell Ultra generation for rack-scale AI factories." },
+        GpuSpec { key: "a100-80gb", vendor: "NVIDIA", marketing_name: "A100 80GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 80, memory_type: "HBM2e", memory_bandwidth_gbs: 2039, tdp_watts: 400, form_factor: "SXM4 / PCIe", gpu_class: "datacenter", use_cases: "Training, inference, HPC", summary: "Popular Ampere datacenter GPU with MIG and TF32 support." },
+        GpuSpec { key: "a100-40gb", vendor: "NVIDIA", marketing_name: "A100 40GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 40, memory_type: "HBM2", memory_bandwidth_gbs: 1555, tdp_watts: 400, form_factor: "SXM4 / PCIe", gpu_class: "datacenter", use_cases: "Mid-size training and inference", summary: "40GB Ampere accelerator for cost-sensitive training and inference." },
+        GpuSpec { key: "a800-80gb", vendor: "NVIDIA", marketing_name: "A800 80GB", architecture: "Ampere", release_year: 2022, memory_per_gpu_gb: 80, memory_type: "HBM2e", memory_bandwidth_gbs: 2039, tdp_watts: 400, form_factor: "SXM4", gpu_class: "datacenter", use_cases: "Regional cloud training and inference", summary: "A100-derived 80GB accelerator with reduced interconnect bandwidth." },
+        GpuSpec { key: "h800-80gb", vendor: "NVIDIA", marketing_name: "H800 80GB", architecture: "Hopper", release_year: 2023, memory_per_gpu_gb: 80, memory_type: "HBM3", memory_bandwidth_gbs: 3350, tdp_watts: 700, form_factor: "SXM5", gpu_class: "datacenter", use_cases: "LLM training and inference", summary: "Hopper 80GB variant with reduced NVLink bandwidth for regional markets." },
+        GpuSpec { key: "l40s-48gb", vendor: "NVIDIA", marketing_name: "L40S 48GB", architecture: "Ada Lovelace", release_year: 2023, memory_per_gpu_gb: 48, memory_type: "GDDR6", memory_bandwidth_gbs: 864, tdp_watts: 350, form_factor: "PCIe", gpu_class: "datacenter", use_cases: "Inference, rendering, fine-tuning", summary: "Mainstream PCIe inference GPU with FP8 support and no NVLink requirement." },
+        GpuSpec { key: "l40-48gb", vendor: "NVIDIA", marketing_name: "L40 48GB", architecture: "Ada Lovelace", release_year: 2022, memory_per_gpu_gb: 48, memory_type: "GDDR6", memory_bandwidth_gbs: 864, tdp_watts: 300, form_factor: "PCIe", gpu_class: "datacenter", use_cases: "Graphics, virtual workstations, inference", summary: "Ada datacenter GPU with RT and Tensor cores for visual and AI workloads." },
+        GpuSpec { key: "l4-24gb", vendor: "NVIDIA", marketing_name: "L4 24GB", architecture: "Ada Lovelace", release_year: 2023, memory_per_gpu_gb: 24, memory_type: "GDDR6", memory_bandwidth_gbs: 300, tdp_watts: 72, form_factor: "Low-profile PCIe", gpu_class: "datacenter", use_cases: "Serving small models, video processing", summary: "Efficient low-power inference GPU for dense servers." },
+        GpuSpec { key: "a10-24gb", vendor: "NVIDIA", marketing_name: "A10 24GB", architecture: "Ampere", release_year: 2021, memory_per_gpu_gb: 24, memory_type: "GDDR6", memory_bandwidth_gbs: 600, tdp_watts: 150, form_factor: "PCIe", gpu_class: "datacenter", use_cases: "Inference, visual computing", summary: "Ampere inference and graphics GPU commonly offered in cloud instances." },
+        GpuSpec { key: "t4-16gb", vendor: "NVIDIA", marketing_name: "T4 16GB", architecture: "Turing", release_year: 2018, memory_per_gpu_gb: 16, memory_type: "GDDR6", memory_bandwidth_gbs: 320, tdp_watts: 70, form_factor: "Low-profile PCIe", gpu_class: "datacenter", use_cases: "Small-model inference, transcoding", summary: "Entry-level inference GPU with INT8 tensor operations." },
+        GpuSpec { key: "v100-16gb", vendor: "NVIDIA", marketing_name: "V100 16GB", architecture: "Volta", release_year: 2017, memory_per_gpu_gb: 16, memory_type: "HBM2", memory_bandwidth_gbs: 900, tdp_watts: 300, form_factor: "SXM2 / PCIe", gpu_class: "datacenter", use_cases: "Legacy ML, HPC", summary: "Volta datacenter GPU with first-generation tensor cores." },
+        GpuSpec { key: "v100-32gb", vendor: "NVIDIA", marketing_name: "V100 32GB", architecture: "Volta", release_year: 2018, memory_per_gpu_gb: 32, memory_type: "HBM2", memory_bandwidth_gbs: 900, tdp_watts: 300, form_factor: "SXM2 / PCIe", gpu_class: "datacenter", use_cases: "Legacy ML, HPC", summary: "32GB V100 variant for larger legacy workloads." },
+        GpuSpec { key: "rtx-5090-32gb", vendor: "NVIDIA", marketing_name: "GeForce RTX 5090 32GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 32, memory_type: "GDDR7", memory_bandwidth_gbs: 1792, tdp_watts: 575, form_factor: "PCIe", gpu_class: "consumer", use_cases: "Local LLMs, rendering, prototyping", summary: "Consumer flagship with 32GB memory." },
+        GpuSpec { key: "rtx-4090-24gb", vendor: "NVIDIA", marketing_name: "GeForce RTX 4090 24GB", architecture: "Ada Lovelace", release_year: 2022, memory_per_gpu_gb: 24, memory_type: "GDDR6X", memory_bandwidth_gbs: 1008, tdp_watts: 450, form_factor: "PCIe", gpu_class: "consumer", use_cases: "Local LLMs, image generation, rendering", summary: "Consumer GPU widely used for low-cost inference." },
+        GpuSpec { key: "rtx-3090-24gb", vendor: "NVIDIA", marketing_name: "GeForce RTX 3090 24GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 24, memory_type: "GDDR6X", memory_bandwidth_gbs: 936, tdp_watts: 350, form_factor: "PCIe", gpu_class: "consumer", use_cases: "Local LLMs, rendering", summary: "Previous-generation consumer flagship with 24GB memory." },
+        GpuSpec { key: "rtx-6000-ada-48gb", vendor: "NVIDIA", marketing_name: "RTX 6000 Ada 48GB", architecture: "Ada Lovelace", release_year: 2022, memory_per_gpu_gb: 48, memory_type: "GDDR6 ECC", memory_bandwidth_gbs: 960, tdp_watts: 300, form_factor: "PCIe", gpu_class: "workstation", use_cases: "Workstation AI, rendering, CAD", summary: "Professional workstation GPU with 48GB ECC memory." },
+        GpuSpec { key: "rtx-a6000-48gb", vendor: "NVIDIA", marketing_name: "RTX A6000 48GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 48, memory_type: "GDDR6 ECC", memory_bandwidth_gbs: 768, tdp_watts: 300, form_factor: "PCIe", gpu_class: "workstation", use_cases: "Workstation AI, visual effects", summary: "Ampere workstation card with 48GB memory." },
+        GpuSpec { key: "rtx-pro-6000-96gb", vendor: "NVIDIA", marketing_name: "RTX PRO 6000 96GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 96, memory_type: "GDDR7 ECC", memory_bandwidth_gbs: 1792, tdp_watts: 600, form_factor: "PCIe", gpu_class: "workstation", use_cases: "Large local models, simulation, rendering", summary: "Blackwell workstation GPU with 96GB ECC memory." },
+        GpuSpec { key: "mi300x-192gb", vendor: "AMD", marketing_name: "Instinct MI300X 192GB", architecture: "CDNA3", release_year: 2023, memory_per_gpu_gb: 192, memory_type: "HBM3", memory_bandwidth_gbs: 5300, tdp_watts: 750, form_factor: "OAM", gpu_class: "datacenter", use_cases: "Large-model training and inference", summary: "AMD datacenter accelerator with 192GB HBM3 memory." },
+        GpuSpec { key: "mi325x-256gb", vendor: "AMD", marketing_name: "Instinct MI325X 256GB", architecture: "CDNA3", release_year: 2024, memory_per_gpu_gb: 256, memory_type: "HBM3e", memory_bandwidth_gbs: 6000, tdp_watts: 1000, form_factor: "OAM", gpu_class: "datacenter", use_cases: "Large-model inference and training", summary: "MI300-series refresh with larger HBM3e capacity." },
+        GpuSpec { key: "mi355x-288gb", vendor: "AMD", marketing_name: "Instinct MI355X 288GB", architecture: "CDNA4", release_year: 2025, memory_per_gpu_gb: 288, memory_type: "HBM3e", memory_bandwidth_gbs: 8000, tdp_watts: 1400, form_factor: "OAM", gpu_class: "datacenter", use_cases: "Frontier AI training and inference", summary: "CDNA4 accelerator competing in the 288GB memory tier." },
+        GpuSpec { key: "mi250x-128gb", vendor: "AMD", marketing_name: "Instinct MI250X 128GB", architecture: "CDNA2", release_year: 2021, memory_per_gpu_gb: 128, memory_type: "HBM2e", memory_bandwidth_gbs: 3277, tdp_watts: 560, form_factor: "OAM", gpu_class: "datacenter", use_cases: "HPC, legacy AI training", summary: "Dual-die CDNA2 accelerator with 128GB total memory." },
+        GpuSpec { key: "mi210-64gb", vendor: "AMD", marketing_name: "Instinct MI210 64GB", architecture: "CDNA2", release_year: 2021, memory_per_gpu_gb: 64, memory_type: "HBM2e", memory_bandwidth_gbs: 1638, tdp_watts: 300, form_factor: "PCIe", gpu_class: "datacenter", use_cases: "HPC, inference, training", summary: "PCIe CDNA2 accelerator with 64GB memory." },
+        GpuSpec { key: "rtx-5060-ti-16gb", vendor: "NVIDIA", marketing_name: "RTX 5060 Ti 16GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 16, memory_type: "GDDR7", memory_bandwidth_gbs: 448, tdp_watts: 180, form_factor: "PCIe", gpu_class: "consumer", use_cases: "Gaming, inference, light rendering", summary: "Mainstream Blackwell card with 16GB GDDR7 memory." },
+        GpuSpec { key: "rtx-5060-8gb", vendor: "NVIDIA", marketing_name: "RTX 5060 8GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 8, memory_type: "GDDR7", memory_bandwidth_gbs: 448, tdp_watts: 145, form_factor: "PCIe", gpu_class: "consumer", use_cases: "Gaming, light inference", summary: "Entry Blackwell desktop card with 8GB memory." },
+        GpuSpec { key: "rtx-5070-12gb", vendor: "NVIDIA", marketing_name: "RTX 5070 12GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 12, memory_type: "GDDR7", memory_bandwidth_gbs: 672, tdp_watts: 250, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1440p gaming, inference", summary: "Mid-range Blackwell card with 12GB GDDR7." },
+        GpuSpec { key: "rtx-5070-ti-16gb", vendor: "NVIDIA", marketing_name: "RTX 5070 Ti 16GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 16, memory_type: "GDDR7", memory_bandwidth_gbs: 896, tdp_watts: 300, form_factor: "PCIe", gpu_class: "consumer", use_cases: "High-refresh gaming, inference", summary: "Upper mid-range Blackwell card with 16GB GDDR7." },
+        GpuSpec { key: "rtx-5080-16gb", vendor: "NVIDIA", marketing_name: "RTX 5080 16GB", architecture: "Blackwell", release_year: 2025, memory_per_gpu_gb: 16, memory_type: "GDDR7", memory_bandwidth_gbs: 960, tdp_watts: 360, form_factor: "PCIe", gpu_class: "consumer", use_cases: "4K gaming, inference, rendering", summary: "Desktop Blackwell card with 16GB GDDR7 memory." },
+        GpuSpec { key: "rtx-4060-8gb", vendor: "NVIDIA", marketing_name: "RTX 4060 8GB", architecture: "Ada Lovelace", release_year: 2023, memory_per_gpu_gb: 8, memory_type: "GDDR6", memory_bandwidth_gbs: 272, tdp_watts: 115, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1080p gaming, light inference", summary: "Entry Ada card with 8GB memory." },
+        GpuSpec { key: "rtx-4060-ti-8gb", vendor: "NVIDIA", marketing_name: "RTX 4060 Ti 8GB", architecture: "Ada Lovelace", release_year: 2023, memory_per_gpu_gb: 8, memory_type: "GDDR6", memory_bandwidth_gbs: 288, tdp_watts: 160, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1080p gaming, inference", summary: "Mainstream Ada card with 8GB memory." },
+        GpuSpec { key: "rtx-4070-12gb", vendor: "NVIDIA", marketing_name: "RTX 4070 12GB", architecture: "Ada Lovelace", release_year: 2023, memory_per_gpu_gb: 12, memory_type: "GDDR6X", memory_bandwidth_gbs: 504, tdp_watts: 200, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1440p gaming, inference", summary: "Mid-range Ada card with 12GB GDDR6X." },
+        GpuSpec { key: "rtx-4070-super-12gb", vendor: "NVIDIA", marketing_name: "RTX 4070 SUPER 12GB", architecture: "Ada Lovelace", release_year: 2024, memory_per_gpu_gb: 12, memory_type: "GDDR6X", memory_bandwidth_gbs: 504, tdp_watts: 220, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1440p gaming, inference", summary: "Refreshed RTX 4070 with more cores and 12GB GDDR6X." },
+        GpuSpec { key: "rtx-4070-ti-12gb", vendor: "NVIDIA", marketing_name: "RTX 4070 Ti 12GB", architecture: "Ada Lovelace", release_year: 2023, memory_per_gpu_gb: 12, memory_type: "GDDR6X", memory_bandwidth_gbs: 504, tdp_watts: 285, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1440p/4K gaming, inference", summary: "Upper mid-range Ada card with 12GB GDDR6X." },
+        GpuSpec { key: "rtx-4070-ti-super-16gb", vendor: "NVIDIA", marketing_name: "RTX 4070 Ti SUPER 16GB", architecture: "Ada Lovelace", release_year: 2024, memory_per_gpu_gb: 16, memory_type: "GDDR6X", memory_bandwidth_gbs: 672, tdp_watts: 285, form_factor: "PCIe", gpu_class: "consumer", use_cases: "4K gaming, inference, rendering", summary: "RTX 4070 Ti refresh with 16GB GDDR6X." },
+        GpuSpec { key: "rtx-4080-16gb", vendor: "NVIDIA", marketing_name: "RTX 4080 16GB", architecture: "Ada Lovelace", release_year: 2022, memory_per_gpu_gb: 16, memory_type: "GDDR6X", memory_bandwidth_gbs: 717, tdp_watts: 320, form_factor: "PCIe", gpu_class: "consumer", use_cases: "4K gaming, rendering, inference", summary: "High-end Ada card with 16GB memory." },
+        GpuSpec { key: "rtx-4080-super-16gb", vendor: "NVIDIA", marketing_name: "RTX 4080 SUPER 16GB", architecture: "Ada Lovelace", release_year: 2024, memory_per_gpu_gb: 16, memory_type: "GDDR6X", memory_bandwidth_gbs: 736, tdp_watts: 320, form_factor: "PCIe", gpu_class: "consumer", use_cases: "4K gaming, rendering, inference", summary: "Refreshed RTX 4080 with faster memory and 16GB GDDR6X." },
+        GpuSpec { key: "rtx-3060-12gb", vendor: "NVIDIA", marketing_name: "RTX 3060 12GB", architecture: "Ampere", release_year: 2021, memory_per_gpu_gb: 12, memory_type: "GDDR6", memory_bandwidth_gbs: 360, tdp_watts: 170, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1080p gaming, small inference", summary: "Mainstream Ampere card with 12GB memory." },
+        GpuSpec { key: "rtx-3060-ti-8gb", vendor: "NVIDIA", marketing_name: "RTX 3060 Ti 8GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 8, memory_type: "GDDR6", memory_bandwidth_gbs: 448, tdp_watts: 200, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1080p/1440p gaming, inference", summary: "Ampere value card with 8GB memory." },
+        GpuSpec { key: "rtx-3070-8gb", vendor: "NVIDIA", marketing_name: "RTX 3070 8GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 8, memory_type: "GDDR6", memory_bandwidth_gbs: 448, tdp_watts: 220, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1440p gaming, inference", summary: "Mainstream Ampere card with 8GB memory." },
+        GpuSpec { key: "rtx-3070-ti-8gb", vendor: "NVIDIA", marketing_name: "RTX 3070 Ti 8GB", architecture: "Ampere", release_year: 2021, memory_per_gpu_gb: 8, memory_type: "GDDR6X", memory_bandwidth_gbs: 608, tdp_watts: 290, form_factor: "PCIe", gpu_class: "consumer", use_cases: "1440p gaming, inference", summary: "Faster RTX 3070 with GDDR6X and 8GB memory." },
+        GpuSpec { key: "rtx-3080-10gb", vendor: "NVIDIA", marketing_name: "RTX 3080 10GB", architecture: "Ampere", release_year: 2020, memory_per_gpu_gb: 10, memory_type: "GDDR6X", memory_bandwidth_gbs: 760, tdp_watts: 320, form_factor: "PCIe", gpu_class: "consumer", use_cases: "4K gaming, rendering, inference", summary: "High-end Ampere card with 10GB GDDR6X." },
+        GpuSpec { key: "rtx-3080-ti-12gb", vendor: "NVIDIA", marketing_name: "RTX 3080 Ti 12GB", architecture: "Ampere", release_year: 2021, memory_per_gpu_gb: 12, memory_type: "GDDR6X", memory_bandwidth_gbs: 912, tdp_watts: 350, form_factor: "PCIe", gpu_class: "consumer", use_cases: "4K gaming, rendering, inference", summary: "RTX 3080 refresh with 12GB GDDR6X." },
+        GpuSpec { key: "rtx-a4000-16gb", vendor: "NVIDIA", marketing_name: "RTX A4000 16GB", architecture: "Ampere", release_year: 2021, memory_per_gpu_gb: 16, memory_type: "GDDR6", memory_bandwidth_gbs: 448, tdp_watts: 140, form_factor: "PCIe", gpu_class: "workstation", use_cases: "Workstation rendering, inference", summary: "Single-slot workstation Ampere card with 16GB ECC memory." },
+        GpuSpec { key: "rtx-a5000-24gb", vendor: "NVIDIA", marketing_name: "RTX A5000 24GB", architecture: "Ampere", release_year: 2021, memory_per_gpu_gb: 24, memory_type: "GDDR6", memory_bandwidth_gbs: 768, tdp_watts: 230, form_factor: "PCIe", gpu_class: "workstation", use_cases: "Workstation rendering, inference", summary: "Workstation Ampere card with 24GB ECC memory." },
+    ]
+}
+
+priv fn has_any(u: str, needles: [str]) -> bool {
+    for n in needles {
+        if std.text.contains(u, n) { return true }
+    }
+    false
+}
+
+/// Map a raw provider GPU name to a fresh canonical model key, or `None` if unknown.
+/// Matching is intentionally conservative: adapters can also set explicit keys.
+pub fn gpu_key_for(raw: str) -> Option<str> {
+    if std.text.trim(raw).len() == 0 { return .None }
+    let normalized = std.text.replace(std.text.replace(raw, "-", " "), "_", " ")
+    let u = std.text.upper(normalized)
+    if std.text.contains(u, "LAPTOP") { return .None }
+    // Long-tail exclusion policy: workstation-rental / mining / legacy GTX parts stay out of the index.
+    if has_any(u, ["GTX", "CMP ", "CMP-", "CMP_", "QUADRO", "TESLA P"]) { return .None }
+    if has_any(u, ["GB300"]) { return .Some("gb300-288gb") }
+    if has_any(u, ["GB200"]) { return .Some("gb200-192gb") }
+    if has_any(u, ["B300", "BLACKWELL ULTRA", "B300 SXM"]) { return .Some("b300-288gb") }
+    if has_any(u, ["B200"]) { return .Some("b200-180gb") }
+    if has_any(u, ["H200"]) { return .Some("h200-141gb") }
+    if has_any(u, ["H100"]) {
+        if std.text.contains(u, "94") || std.text.contains(u, "NVL") { return .Some("h100-80gb") }
+        return .Some("h100-80gb")
+    }
+    if has_any(u, ["H800"]) { return .Some("h800-80gb") }
+    if has_any(u, ["A800"]) { return .Some("a800-80gb") }
+    if has_any(u, ["MI355X"]) { return .Some("mi355x-288gb") }
+    if has_any(u, ["MI325X"]) { return .Some("mi325x-256gb") }
+    if has_any(u, ["MI300X", "MI300"]) { return .Some("mi300x-192gb") }
+    if has_any(u, ["MI250X"]) { return .Some("mi250x-128gb") }
+    if has_any(u, ["MI210"]) { return .Some("mi210-64gb") }
+    if has_any(u, ["A100"]) {
+        if std.text.contains(u, "40") || std.text.contains(u, "40GB") { return .Some("a100-40gb") }
+        return .Some("a100-80gb")
+    }
+    if has_any(u, ["L40S"]) { return .Some("l40s-48gb") }
+    if has_any(u, ["L40"]) { return .Some("l40-48gb") }
+    if has_any(u, ["L4"]) && !has_any(u, ["L40"]) { return .Some("l4-24gb") }
+    if has_any(u, ["A10G", "A10 "]) || std.text.contains(u, "A10") { return .Some("a10-24gb") }
+    if has_any(u, ["T4"]) { return .Some("t4-16gb") }
+    if has_any(u, ["V100"]) {
+        if std.text.contains(u, "32") { return .Some("v100-32gb") }
+        return .Some("v100-16gb")
+    }
+    if has_any(u, ["RTX PRO 6000", "RTX PRO6000", "PRO 6000", "PRO6000"]) { return .Some("rtx-pro-6000-96gb") }
+    if has_any(u, ["RTX 6000 ADA", "RTX6000 ADA", "6000 ADA"]) { return .Some("rtx-6000-ada-48gb") }
+    if has_any(u, ["RTX A6000", "A6000"]) { return .Some("rtx-a6000-48gb") }
+    if has_any(u, ["RTX A5000", "A5000"]) { return .Some("rtx-a5000-24gb") }
+    if has_any(u, ["RTX A4000", "A4000"]) { return .Some("rtx-a4000-16gb") }
+    if has_any(u, ["RTX 5090", "RTX5090", "5090"]) { return .Some("rtx-5090-32gb") }
+    if has_any(u, ["RTX 5080", "RTX5080", "5080"]) { return .Some("rtx-5080-16gb") }
+    if has_any(u, ["RTX 5070 TI", "RTX5070 TI", "RTX 5070TI", "5070 TI", "5070TI"]) { return .Some("rtx-5070-ti-16gb") }
+    if has_any(u, ["RTX 5070", "RTX5070", "5070"]) { return .Some("rtx-5070-12gb") }
+    if has_any(u, ["RTX 5060 TI", "RTX5060 TI", "RTX 5060TI", "5060 TI", "5060TI"]) { return .Some("rtx-5060-ti-16gb") }
+    if has_any(u, ["RTX 5060", "RTX5060", "5060"]) { return .Some("rtx-5060-8gb") }
+    if has_any(u, ["RTX 4090", "RTX4090", "4090"]) { return .Some("rtx-4090-24gb") }
+    if has_any(u, ["RTX 4080 SUPER", "RTX4080 SUPER", "4080 SUPER"]) { return .Some("rtx-4080-super-16gb") }
+    if has_any(u, ["RTX 4080", "RTX4080", "4080"]) { return .Some("rtx-4080-16gb") }
+    if has_any(u, ["RTX 4070 TI SUPER", "RTX4070 TI SUPER", "4070 TI SUPER"]) { return .Some("rtx-4070-ti-super-16gb") }
+    if has_any(u, ["RTX 4070 TI", "RTX4070 TI", "RTX 4070TI", "4070 TI", "4070TI"]) { return .Some("rtx-4070-ti-12gb") }
+    if has_any(u, ["RTX 4070 SUPER", "RTX4070 SUPER", "4070 SUPER"]) { return .Some("rtx-4070-super-12gb") }
+    if has_any(u, ["RTX 4070", "RTX4070", "4070"]) { return .Some("rtx-4070-12gb") }
+    if has_any(u, ["RTX 4060 TI", "RTX4060 TI", "RTX 4060TI", "4060 TI", "4060TI"]) { return .Some("rtx-4060-ti-8gb") }
+    if has_any(u, ["RTX 4060", "RTX4060", "4060"]) { return .Some("rtx-4060-8gb") }
+    if has_any(u, ["RTX 3090", "RTX3090", "3090"]) { return .Some("rtx-3090-24gb") }
+    if has_any(u, ["RTX 3080 TI", "RTX3080 TI", "RTX 3080TI", "3080 TI", "3080TI"]) { return .Some("rtx-3080-ti-12gb") }
+    if has_any(u, ["RTX 3080", "RTX3080", "3080"]) { return .Some("rtx-3080-10gb") }
+    if has_any(u, ["RTX 3070 TI", "RTX3070 TI", "RTX 3070TI", "3070 TI", "3070TI"]) { return .Some("rtx-3070-ti-8gb") }
+    if has_any(u, ["RTX 3070", "RTX3070", "3070"]) { return .Some("rtx-3070-8gb") }
+    if has_any(u, ["RTX 3060 TI", "RTX3060 TI", "RTX 3060TI", "3060 TI", "3060TI"]) { return .Some("rtx-3060-ti-8gb") }
+    if has_any(u, ["RTX 3060", "RTX3060", "3060"]) { return .Some("rtx-3060-12gb") }
+    .None
+}

@@ -1,0 +1,31 @@
+namespace gpuvista.adapters
+
+test "gcore parses USD rows and skips EUR lines" {
+    let raw = std.json.Value.parse(r#"{"results":[{"gpu_model":"NVIDIA H100","deployment_type":"baremetal","gpu_count":2,"price_per_gpu_hour":2.79,"price_per_hour":5.58,"currency":"USD","region_name":"Luxembourg-2","pricing_detail":{"sku":"h100-2x"}},{"gpu_model":"NVIDIA L40S","deployment_type":"virtual","gpu_count":1,"price_per_gpu_hour":0.99,"price_per_hour":0.99,"currency":"EUR","region_name":"Frankfurt","pricing_detail":{"sku":"l40s-1x"}},{"gpu_model":"NVIDIA L40S","deployment_type":"virtual","gpu_count":1,"price_per_gpu_hour":0.99,"price_per_hour":0.99,"currency":"usd","region_name":"US-East","pricing_detail":{"sku":"l40s-1x"}},"ignored"]}"#)?
+    let ctx = FetchCtx.new("Gcore", "gcore", "", "")
+    let offers = gcore_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "gcore-baremetal-nvidia-h100-h100-2x-luxembourg-2"
+    assert offers[0].config_label == "NVIDIA H100 baremetal x2"
+    assert offers[0].gpu_count == 2
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.79
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 5.58
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 80.0
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 160.0
+    assert offers[0].region_label == .Some("Luxembourg-2")
+    assert offers[0].availability_known == false
+    assert offers[0].source == "api:gcore"
+    assert offers[1].sku == "gcore-virtual-nvidia-l40s-l40s-1x-us-east"
+    assert offers[1].config_label == "NVIDIA L40S virtual x1"
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.99
+    let .Some(k1) = offers[1].gpu_model_key else { return }
+    assert k1 == "l40s-48gb"
+    assert offers[0].raw_json.len() > 10
+}

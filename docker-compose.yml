@@ -1,0 +1,157 @@
+# GPUVista self-host stack: PostgreSQL 16 + one-shot migrate + stateless web + scheduler.
+# Optional HTML providers: add `--profile html` and set BLOOD_BROWSER_TOKEN in .env.
+name: gpuvista
+
+x-app: &app
+  build: .
+  image: ${GPUVISTA_IMAGE:-gpuvista-oss:local}
+  user: "10001:10001"
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  stop_grace_period: 30s
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  networks:
+    - gpuvista
+
+x-provider-env: &provider-env
+  CUDO_API_KEY: ${CUDO_API_KEY:-}
+  E2E: ${E2E:-}
+  E2E_AUTH: ${E2E_AUTH:-}
+  HYPERBOLIC_API_KEY: ${HYPERBOLIC_API_KEY:-}
+  HYPERSTACK_API_KEY: ${HYPERSTACK_API_KEY:-}
+  NOVITA_API_KEY: ${NOVITA_API_KEY:-}
+  RUNPOD_API_KEY: ${RUNPOD_API_KEY:-}
+  SALAD_API_KEY: ${SALAD_API_KEY:-}
+  SALAD_ORG: ${SALAD_ORG:-}
+  BLOOD_BROWSER_URL: ${BLOOD_BROWSER_URL:-http://blood-browser:9222}
+  BLOOD_BROWSER_TOKEN: ${BLOOD_BROWSER_TOKEN:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: gpuvista-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gpuvista_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: gpuvista
+      GPUVISTA_MIGRATOR_PASSWORD: ${GPUVISTA_MIGRATOR_PASSWORD:?Set GPUVISTA_MIGRATOR_PASSWORD in .env}
+      GPUVISTA_WEB_PASSWORD: ${GPUVISTA_WEB_PASSWORD:?Set GPUVISTA_WEB_PASSWORD in .env}
+      GPUVISTA_SCHEDULER_PASSWORD: ${GPUVISTA_SCHEDULER_PASSWORD:?Set GPUVISTA_SCHEDULER_PASSWORD in .env}
+      GPUVISTA_BACKUP_PASSWORD: ${GPUVISTA_BACKUP_PASSWORD:?Set GPUVISTA_BACKUP_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/selfhost-init.sh:/docker-entrypoint-initdb.d/10-gpuvista-init.sh:ro
+      - ./deploy/postgres/roles.sql:/docker-entrypoint-initdb.d/roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gpuvista_admin -d gpuvista"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gpuvista
+    mem_limit: 512m
+
+  migrate:
+    <<: *app
+    container_name: gpuvista-migrate
+    command: ["/app/gpuvista", "setup"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GPUVISTA_DATABASE_URL: postgres://gpuvista_migrator:${GPUVISTA_MIGRATOR_PASSWORD}@postgres:5432/gpuvista
+      GPUVISTA_DEMO: ${GPUVISTA_DEMO:-0}
+      HOME: /tmp
+      TMPDIR: /tmp
+      <<: *provider-env
+    mem_limit: 256m
+    cpus: 0.5
+
+  web:
+    <<: *app
+    container_name: gpuvista-web
+    ports:
+      - "${GPUVISTA_WEB_BIND:-127.0.0.1}:${GPUVISTA_WEB_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      GPUVISTA_DATABASE_URL: postgres://gpuvista_web:${GPUVISTA_WEB_PASSWORD}@postgres:5432/gpuvista
+      GPUVISTA_PORT: "8080"
+      HOME: /tmp
+      TMPDIR: /tmp
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  scheduler:
+    <<: *app
+    container_name: gpuvista-scheduler
+    command: ["/app/gpuvista", "scheduler"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      GPUVISTA_DATABASE_URL: postgres://gpuvista_scheduler:${GPUVISTA_SCHEDULER_PASSWORD}@postgres:5432/gpuvista
+      HOME: /tmp
+      TMPDIR: /tmp
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      <<: *provider-env
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "/app/gpuvista", "scheduler-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  blood-browser:
+    image: ${BLOOD_BROWSER_IMAGE:-ghcr.io/context-dot-dev/blood-browser:latest}
+    command: ["api"]
+    profiles: ["html"]
+    container_name: gpuvista-blood-browser
+    restart: unless-stopped
+    environment:
+      BLOOD_BROWSER_TOKEN: ${BLOOD_BROWSER_TOKEN:-}
+      HOME: /tmp
+    tmpfs:
+      - /tmp:rw,size=64m
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gpuvista
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9222'"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pgdata:
+
+networks:
+  gpuvista:
+    driver: bridge

@@ -1,0 +1,4 @@
+namespace gpuvista.domain
+
+/// Current domain contract version.
+pub const CONTRACT_VERSION: u64 = 1

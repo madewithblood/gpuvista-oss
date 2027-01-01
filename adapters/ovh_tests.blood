@@ -1,0 +1,36 @@
+namespace gpuvista.adapters
+
+test "ovh parses EUR catalogue addons with explicit GPU count" {
+    let raw = std.json.Value.parse(r#"{"locale":{"currencyCode":"EUR"},"addons":[{"planCode":"h200-4-gpu.hour.consumption","invoiceName":"Model: 4xH200 vCores: 64 Memory: 512 GiB","pricings":[{"description":"Hourly consumption","price":1200000000,"interval":1,"intervalUnit":"hour"}]},{"planCode":"a100-2-gpu-hours.hour.consumption","invoiceName":"Model: 8xA100","pricings":[{"description":"Consumption","price":400000000,"interval":1,"intervalUnit":"hour"}]},{"planCode":"h100-8.hour.consumption","invoiceName":"Model: H100","pricings":[{"description":"Hourly","price":500000000}]},{"planCode":"l40s-1-gpu.hour.consumption","invoiceName":"Model: 1xL40S","pricings":[{"description":"Monthly plan","price":90000000000,"interval":1,"intervalUnit":"month"}]},{"planCode":"v100-1-gpu.hour.consumption","invoiceName":"Model: 1xV100","pricings":[{"description":"Consumption","price":100000000,"interval":1,"intervalUnit":"week"}]}]}"#)?
+    let ctx = FetchCtx.new("OVH", "ovh", "", "")
+    let offers = ovh_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "ovh-h200-4-gpu-hour-consumption"
+    assert offers[0].gpu_model_key == .Some("h200-141gb")
+    assert offers[0].gpu_count == 4
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 > 3.239 && p0 < 3.241
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 > 12.959 && t0 < 12.961
+    assert offers[0].fx_rate > 1.079 && offers[0].fx_rate < 1.081
+    assert offers[0].vcpus == .Some(64)
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 512.0
+    let .Some(v0) = offers[0].memory_per_gpu_gb else { return }
+    assert v0 == 141.0
+    let .Some(tv0) = offers[0].total_vram_gb else { return }
+    assert tv0 == 564.0
+    assert offers[0].config_label == "Model: 4xH200 vCores: 64 Memory: 512 GiB"
+    assert offers[1].sku == "ovh-a100-2-gpu-hours-hour-consumption"
+    assert offers[1].gpu_model_key == .Some("a100-80gb")
+    assert offers[1].gpu_count == 2
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 > 2.159 && p1 < 2.161
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    assert t1 > 4.319 && t1 < 4.321
+    assert offers[1].vcpus is .None
+    let .Some(tv1) = offers[1].total_vram_gb else { return }
+    assert tv1 == 160.0
+    assert offers[0].source == "api:ovh"
+    assert offers[0].raw_json.len() > 20
+}

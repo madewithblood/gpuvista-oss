@@ -1,0 +1,46 @@
+namespace gpuvista.domain
+
+test "contract version is stable" {
+    assert CONTRACT_VERSION == 1
+}
+
+test "billing round trips through db text" {
+    assert Billing.OnDemand.as_db() == "on_demand"
+    assert Billing.Spot.as_db() == "spot"
+    assert Billing.from_db("reserved") is .Reserved
+    assert Billing.from_db("something-else") is .OnDemand
+}
+
+test "new offer is honest about unknown values" {
+    let o = Offer.new("Demo Cloud", "demo_cloud", "sku-1", "1x H100")
+    assert !o.is_priced()
+    assert !o.availability_known
+    assert o.available_bool is .None
+    assert o.gpu_count == 1
+    assert o.currency == "USD"
+}
+
+test "round_usd rounds to six places" {
+    assert round_usd(1.2345678) == 1.234568
+    assert round_usd(0.0000004) == 0.0
+}
+
+test "median handles odd even and empty lists" {
+    let empty: Vec<f64> = []
+    assert median_f64(mut empty) is .None
+    let a: Vec<f64> = [3.0, 1.0, 2.0]
+    let .Some(odd) = median_f64(mut a) else { return }
+    assert odd == 2.0
+    let b: Vec<f64> = [4.0, 1.0, 3.0, 2.0]
+    let .Some(even) = median_f64(mut b) else { return }
+    assert even == 2.5
+}
+
+test "two-stage median uses provider medians first" {
+    // Provider 1 has two offers (10, 30) -> median 20; provider 2 has one (100)
+    // cross-provider median of [20, 100] = 60 (not the raw 4-sample median 25).
+    match two_stage_median([(1, 10.0), (1, 30.0), (2, 100.0)]) {
+        .Some(m) => assert m == 60.0,
+        .None => assert false,
+    }
+}

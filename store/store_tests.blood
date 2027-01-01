@@ -1,0 +1,604 @@
+namespace gpuvista.store
+
+priv fn test_pg_url(schema: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var_non_empty("GPUVISTA_TEST_PG_URL") ?? ""
+    let sep: str = if std.text.contains(base, "?") { "&" } else { "?" }
+    "${base}${sep}options=-csearch_path%3D${schema}"
+}
+
+test "migrate and seed fresh catalogs" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_migrate")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_migrate CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_store_migrate", [])?
+        let seeded = setup()?
+        assert seeded == 136
+        assert count_providers()? == 87
+        assert count_gpu_models()? == 49
+        let p = provider_by_slug("runpod")?
+        let .Some(runpod) = p else { return }
+        assert runpod.name == "RunPod"
+        assert runpod.api_kind == "keyed_json"
+        assert runpod.hot
+        let hotless = provider_by_slug("akamai_cloud")?
+        let .Some(ak) = hotless else { return }
+        assert !ak.hot
+        }
+    }
+}
+
+test "upsert offer is idempotent and records history and stale" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_upsert")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_upsert CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_store_upsert", [])?
+        let _ = setup()?
+        let p_opt = provider_by_slug("vast_ai")?
+        let .Some(p) = p_opt else { return }
+        let o = gpuvista.domain.Offer.new("Vast.ai", "vast_ai", "rtx4090-1x", "1x RTX 4090")
+        o.gpu_model_key = .Some("rtx-4090-24gb")
+        o.per_gpu_usd_h = .Some(0.29)
+        o.total_usd_h = .Some(0.29)
+        o.available_bool = .Some(true)
+        o.availability_known = true
+        o.stock_label = .Some("in_stock")
+        o.extras_json = "{\"raw_price\":0.29}"
+        o.raw_json = "{\"id\":1}"
+        let id1 = upsert_offer(p.id, o.clone(), "2026-12-30T10:00:00Z")?
+        let id2 = upsert_offer(p.id, o.clone(), "2026-12-30T10:05:00Z")?
+        assert id1 == id2
+        let row = offer_by_provider_sku(p.id, "rtx4090-1x")?
+        let .Some(r) = row else { return }
+        let .Some(price) = r.per_gpu_usd_h else { return }
+        assert price == 0.29
+        assert !r.stale
+        let _ = insert_history(r.id, "2026-12-30T10:00:00Z", r.per_gpu_usd_h, r.total_usd_h, .Some(true), "on_demand")?
+        let n: i64 = sql"SELECT count(*) AS n FROM price_history".scalar<i64>()?
+        assert n == 1
+        let changed = mark_stale(p.id, "2026-12-31T00:00:00Z")?
+        assert changed == 1
+        let row2 = offer_by_provider_sku(p.id, "rtx4090-1x")?
+        let .Some(r2) = row2 else { return }
+        assert r2.stale
+        }
+    }
+}
+
+test "m2 summaries, filters, offer_url and daily snapshots" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_m2")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_m2 CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_store_m2", [])?
+        let _ = setup()?
+        let .Some(runpod) = provider_by_slug("runpod")? else { return }
+        let .Some(vast) = provider_by_slug("vast_ai")? else { return }
+        let now = "2026-12-01T12:00:00Z"
+
+        let o1 = gpuvista.domain.Offer.new("RunPod", "runpod", "rp-h100", "1x H100")
+        o1.gpu_model_key = .Some("h100-80gb")
+        o1.per_gpu_usd_h = .Some(2.49)
+        o1.total_usd_h = .Some(2.49)
+        o1.available_bool = .Some(true)
+        o1.availability_known = true
+        o1.stock_label = .Some("in_stock")
+        o1.offer_url = .Some("https://example.test/runpod-h100")
+        let _ = upsert_offer(runpod.id, o1.clone(), now.clone())?
+        let .Some(rp_row) = offer_by_provider_sku(runpod.id, "rp-h100")? else { return }
+        let _ = insert_history(rp_row.id, now.clone(), o1.per_gpu_usd_h, o1.total_usd_h, o1.available_bool, "on_demand")?
+
+        let o2 = gpuvista.domain.Offer.new("Vast.ai", "vast_ai", "vast-h100", "1x H100")
+        o2.gpu_model_key = .Some("h100-80gb")
+        o2.per_gpu_usd_h = .Some(1.99)
+        o2.total_usd_h = .Some(1.99)
+        o2.available_bool = .None
+        o2.availability_known = false
+        let _ = upsert_offer(vast.id, o2.clone(), now.clone())?
+
+        let o3 = gpuvista.domain.Offer.new("RunPod", "runpod", "rp-a100", "1x A100")
+        o3.gpu_model_key = .Some("a100-80gb")
+        o3.per_gpu_usd_h = .Some(1.10)
+        o3.total_usd_h = .Some(1.10)
+        o3.available_bool = .Some(false)
+        o3.availability_known = true
+        o3.stock_label = .Some("out_of_stock")
+        let _ = upsert_offer(runpod.id, o3.clone(), now.clone())?
+
+        let in_stock = list_offers_filtered(.Some("h100-80gb"), .None, .None, .None, .Some("in_stock"), .None, .None, .None, .None, 10, 0)?
+        assert in_stock.len() == 1
+        assert in_stock[0].provider_slug == "runpod"
+        assert in_stock[0].offer_url == .Some("https://example.test/runpod-h100")
+        assert in_stock[0].provider_website_url.len() > 0
+
+        let hidden = list_offers_filtered(.None, .Some("runpod"), .None, .None, .Some("hide_sold_out"), .None, .None, .None, .Some("price_desc"), 10, 0)?
+        assert hidden.len() == 1
+        let all_offers = list_offers_filtered(.None, .Some("runpod"), .None, .None, .Some("all"), .None, .None, .None, .None, 10, 0)?
+        assert all_offers.len() == 2
+        let min_f = list_offers_filtered(.None, .None, .None, .None, .None, .Some(2.0), .None, .None, .None, 10, 0)?
+        assert min_f.len() == 1
+
+        let gs = gpu_summaries(.Some("h100"), .None, .None, .Some(80), .Some("runpod"), .Some("price_desc"), 10, 0)?
+        assert gs.len() == 1
+        assert gs[0].model_key == "h100-80gb"
+        assert gs[0].offers == 1
+        assert gs[0].providers == 1
+        assert gs[0].in_stock == 1
+        assert gs[0].lowest_usd_h == .Some(2.49)
+        assert gs[0].lowest_confirmed_usd_h == .Some(2.49)
+        assert gs[0].median_usd_h == .Some(2.49)
+        let gs_all = gpu_summaries(.Some("h100"), .None, .None, .Some(80), .None, .Some("price_desc"), 10, 0)?
+        assert gs_all.len() == 1
+        assert gs_all[0].offers == 2
+        assert gs_all[0].providers == 2
+        assert gs_all[0].in_stock == 1
+        assert gs_all[0].lowest_usd_h == .Some(1.99)
+        assert gs_all[0].lowest_confirmed_usd_h == .Some(2.49)
+        assert gs_all[0].median_usd_h == .Some(2.24)
+        let gs_mem = gpu_summaries(.None, .Some("consumer"), .None, .Some(32), .None, .Some("memory_desc"), 10, 0)?
+        assert gs_mem.len() >= 1
+
+        let ps = provider_summaries(.Some("vast"), .None, .None, .None, .Some("price_asc"), 10, 0)?
+        assert ps.len() == 1
+        assert ps[0].slug == "vast_ai"
+        assert ps[0].offers == 1
+        assert ps[0].lowest_usd_h == .Some(1.99)
+        let .Some(rp) = provider_summary_by_slug("runpod")? else { return }
+        assert rp.offers == 2
+        assert rp.gpu_models == 2
+        assert rp.lowest_usd_h == .Some(2.49)
+
+        let written = refresh_daily_snapshots(now.clone())?
+        assert written == 2
+        let _ = refresh_daily_snapshots(now.clone())?
+        let _ = sql.exec(
+            "INSERT INTO gpu_daily_snapshots(gpu_model_key, day, lowest_usd_h, median_usd_h, providers, offers, in_stock_offers, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [sql.text("h100-80gb"), sql.text("2026-11-24"), sql.real(1.8), sql.real(2.0), sql.int(1), sql.int(1), sql.int(1), sql.text("2026-11-24T12:00:00Z")],
+        )?
+        let series = snapshot_rows("h100-80gb", 90)?
+        assert series.len() == 2
+        assert series[0].day == "2026-11-24"
+        assert series[1].day == "2026-12-01"
+        let movers = market_movers(7, 10)?
+        assert movers.len() == 1
+        assert movers[0].gpu_model_key == "h100-80gb"
+        assert movers[0].old_median_usd_h == 2.0
+        assert movers[0].new_median_usd_h == 2.24
+        assert movers[0].pct_change > 11.9
+        assert movers[0].pct_change < 12.1
+        let counts = market_counts()?
+        assert counts.gpus_tracked == 49
+        assert counts.offers_tracked == 3
+        assert counts.providers_reporting == 2
+        let avail = availability_pct("h100-80gb", 90)?
+        match avail {
+            .Some(v) => {
+                assert v > 74.9
+                assert v < 75.1
+            }
+            .None => assert false,
+        }
+        let gaps = provider_gaps(1)?
+        assert gaps.len() == 2
+        assert gaps[0].provider_slug == "vast_ai"
+        assert gaps[0].gap_pct < 0.0
+        assert gaps[1].provider_slug == "runpod"
+        assert gaps[1].gap_pct > 0.0
+        let gaps3 = provider_gaps(3)?
+        assert gaps3.len() == 0
+        }
+    }
+}
+
+test "hardening freshness, history dedupe, stale sweep and retention helpers" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_hardening")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_hardening CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_store_hardening", [])?
+        let _ = setup()?
+        let .Some(p) = provider_by_slug("runpod")? else { return }
+        let now = "2026-12-31T03:00:00Z"
+        let run1 = start_fetch_run(p.id, now.clone())?
+        finish_fetch_run(run1, p.id, now.clone(), "error", 0, 0, .Some(401), 1, 120, .Some("upstream status 401"))?
+        let .Some(after_err) = provider_summary_by_slug("runpod")? else { return }
+        assert after_err.last_error == .Some("upstream status 401")
+        assert after_err.last_fetch_at == .Some(now.clone())
+        assert after_err.last_success_at is .None
+        let run2 = start_fetch_run(p.id, now.clone())?
+        finish_fetch_run(run2, p.id, "2026-12-31T03:01:00Z", "ok", 1, 1, .Some(200), 1, 250, .None)?
+        let .Some(after_ok) = provider_summary_by_slug("runpod")? else { return }
+        assert after_ok.last_success_at == .Some("2026-12-31T03:01:00Z")
+
+        let o = gpuvista.domain.Offer.new("RunPod", "runpod", "hist-1", "1x H100")
+        o.gpu_model_key = .Some("h100-80gb")
+        o.per_gpu_usd_h = .Some(2.49)
+        o.total_usd_h = .Some(2.49)
+        o.available_bool = .Some(true)
+        o.availability_known = true
+        let oid = upsert_offer(p.id, o.clone(), "2026-12-31T03:01:00Z")?
+        let _ = insert_history(oid, "2026-12-31T03:01:00Z", .Some(2.49), .Some(2.49), .Some(true), "on_demand")?
+        let _ = insert_history(oid, "2026-12-31T03:02:00Z", .Some(2.49), .Some(2.49), .Some(true), "on_demand")?
+        let n1: i64 = sql"SELECT count(*) AS n FROM price_history WHERE offer_id = ${oid}".scalar<i64>()?
+        assert n1 == 1
+        let _ = insert_history(oid, "2026-12-31T03:03:00Z", .Some(2.39), .Some(2.39), .Some(true), "on_demand")?
+        let n2: i64 = sql"SELECT count(*) AS n FROM price_history WHERE offer_id = ${oid}".scalar<i64>()?
+        assert n2 == 2
+
+        // Stale sweep only marks offers older than cutoff; retention deletes older rows.
+        let o2 = gpuvista.domain.Offer.new("RunPod", "runpod", "old-1", "1x H100 old")
+        o2.gpu_model_key = .Some("h100-80gb")
+        o2.per_gpu_usd_h = .Some(2.99)
+        o2.total_usd_h = .Some(2.99)
+        o2.available_bool = .Some(true)
+        o2.availability_known = true
+        let old_oid = upsert_offer(p.id, o2.clone(), "2026-12-20T00:00:00Z")?
+        let swept = sweep_stale_before("2026-12-30T00:00:00Z")?
+        assert swept == 1
+        let stale_n: i64 = sql"SELECT count(*) AS n FROM gpu_offers WHERE id = ${old_oid} AND stale = TRUE".scalar<i64>()?
+        assert stale_n == 1
+        let pruned = prune_snapshots("2027-01-01")?
+        assert pruned == 0
+        set_setting_text("test_key", "test_val")?
+        assert setting_text("test_key", "none")? == "test_val"
+        }
+    }
+}
+
+test "fresh pg schema constraints, foreign keys and legacy absence" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_schema")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_schema CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_schema", [])?
+            let _ = setup()?
+            assert applied_schema_version()? == 4
+            let legacy: i64 = sql"SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN ('llm_models', 'provider_fees', 'provider_certifications', 'country_settings')".scalar<i64>()?
+            assert legacy == 0
+            let required: i64 = sql"SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN ('providers', 'datacenters', 'gpu_models', 'gpu_offers', 'price_history', 'gpu_daily_snapshots', 'fetch_runs', 'provider_payloads', 'fx_rates', 'fetch_jobs', 'scheduler_lease', 'gpu_summary', 'provider_summary', 'market_index', 'backup_runs', 'app_settings', 'schema_migrations')".scalar<i64>()?
+            assert required == 17
+            let old_setting: i64 = sql"SELECT count(*) AS n FROM app_settings WHERE setting_key = 'rank_interval_mins'".scalar<i64>()?
+            assert old_setting == 0
+            let usd: i64 = sql"SELECT count(*) AS n FROM fx_rates WHERE currency = 'USD'".scalar<i64>()?
+            assert usd == 1
+            let .Some(p) = provider_by_slug("runpod")? else { return }
+
+            let bad_fk: Result<i64, sql.Error> = try sql.exec("INSERT INTO gpu_offers(provider_id, sku, config_label, per_gpu_usd_h) VALUES (?, ?, ?, ?)", [sql.int(999999), sql.text("bad-fk"), sql.text("bad"), sql.real(1.0)])
+            match bad_fk { .Err(.ForeignKeyViolation) => (), _ => assert false }
+            let bad_billing: Result<i64, sql.Error> = try sql.exec("INSERT INTO gpu_offers(provider_id, sku, config_label, billing, per_gpu_usd_h) VALUES (?, ?, ?, ?, ?)", [sql.int(p.id), sql.text("bad-billing"), sql.text("bad"), sql.text("weekly"), sql.real(1.0)])
+            match bad_billing { .Err(.Constraint) => (), _ => assert false }
+            let bad_price: Result<i64, sql.Error> = try sql.exec("INSERT INTO gpu_offers(provider_id, sku, config_label, per_gpu_usd_h) VALUES (?, ?, ?, ?)", [sql.int(p.id), sql.text("bad-price"), sql.text("bad"), sql.real(0.0)])
+            match bad_price { .Err(.Constraint) => (), _ => assert false }
+
+            let temp_provider: i64 = sql"INSERT INTO providers(name, slug, api_kind) VALUES ('Temp Provider', 'temp_provider', 'keyless_json') RETURNING id".query_one<IdRow>()?.id
+            let temp_offer: i64 = sql"INSERT INTO gpu_offers(provider_id, sku, config_label, per_gpu_usd_h) VALUES (${temp_provider}, 'temp-sku', 'temp', 1.0) RETURNING id".query_one<IdRow>()?.id
+            let _ = sql.exec("DELETE FROM providers WHERE id = ?", [sql.int(temp_provider)])?
+            let gone: i64 = sql"SELECT count(*) AS n FROM gpu_offers WHERE id = ${temp_offer}".scalar<i64>()?
+            assert gone == 0
+            let lease: i64 = sql"SELECT count(*) AS n FROM scheduler_lease WHERE name = 'scheduler'".scalar<i64>()?
+            assert lease == 1
+            let mi: i64 = sql"SELECT count(*) AS n FROM market_index WHERE id = 1".scalar<i64>()?
+            assert mi == 1
+        }
+    }
+}
+
+test "pg pool supports scoped fork concurrency" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_fork")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_fork CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_fork", [])?
+            let _ = setup()?
+            let vals: Vec<i64> = []
+            scope {
+                let t1 = fork { let r: i64 = try { sql"SELECT count(*) AS n FROM providers".scalar<i64>()? } catch { _ => -1i64 }; r }
+                let t2 = fork { let r: i64 = try { sql"SELECT count(*) AS n FROM gpu_models".scalar<i64>()? } catch { _ => -1i64 }; r }
+                let r1 = t1.join()
+                let r2 = t2.join()
+                vals.push(r1?)
+                vals.push(r2?)
+            }
+            assert vals.len() == 2
+            assert vals[0] == 87
+            assert vals[1] == 49
+        }
+    }
+}
+
+test "leader lease acquire renew and failover" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_lease")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_lease CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_lease", [])?
+            let _ = setup()?
+            assert acquire_scheduler_lease("leader-a", 45)?
+            assert !acquire_scheduler_lease("leader-b", 45)?
+            assert acquire_scheduler_lease("leader-a", 45)?
+            assert renew_scheduler_lease_any(45)?
+            // Simulate leader-a crash/expiry, then leader-b takes over.
+            let _ = sql.exec("UPDATE scheduler_lease SET expires_at = now() - interval '1 second' WHERE name = 'scheduler'", [])?
+            assert acquire_scheduler_lease("leader-b", 45)?
+            assert !acquire_scheduler_lease("leader-a", 45)?
+            let st = scheduler_lease_status()?
+            let .Some(lr) = st else { assert false; return }
+            assert lr.leader_id == .Some("leader-b")
+            let _ = release_scheduler_lease("leader-b")?
+            assert acquire_scheduler_lease("leader-a", 45)?
+        }
+    }
+}
+
+test "fetch job queue skip locked hot priority and reschedule" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_jobs")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_jobs CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_jobs", [])?
+            let _ = setup()?
+            let now = std.time.format_rfc3339(std.sys.Clock.wall())
+            let inserted = ensure_fetch_jobs(now.clone(), 5, 15)?
+            assert inserted == 87
+            let first = claim_fetch_jobs("w1", 2, 300)?
+            assert first.len() == 2
+            assert first[0].hot
+            assert first[1].hot
+            assert first[0].job_id != first[1].job_id
+            assert first[0].attempts == 1
+            let second = claim_fetch_jobs("w2", 2, 300)?
+            assert second.len() == 2
+            assert second[0].job_id != first[0].job_id
+            assert second[0].job_id != first[1].job_id
+            assert second[1].job_id != first[0].job_id
+            assert second[1].job_id != first[1].job_id
+            assert !second[0].hot
+            // Finishing a job with a future due time removes it from due claims.
+            let future = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 3600i64 * 1_000_000_000i64 })
+            let _ = finish_fetch_job(first[0].job_id, true, future.clone(), .None)?
+            let due_after = count_fetch_jobs_due()?
+            assert due_after == 83
+            let _ = finish_fetch_job(first[1].job_id, false, future.clone(), .Some("failed"))?
+            let due_after2 = count_fetch_jobs_due()?
+            assert due_after2 == 83
+        }
+    }
+}
+
+test "fx upsert, alert dedupe/recovery and summary refresh" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_ops")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_ops CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_ops", [])?
+            let _ = setup()?
+            let now = "2026-12-31T12:00:00Z"
+            let _ = upsert_fx_rate("EUR", 1.1, "test", "2026-12-31", now.clone())?
+            assert fx_last_rate_date()? == .Some("2026-12-31")
+            assert fx_rate_count()? == 1
+
+            let t0: i64 = 1_000_000_000_000i64
+            assert alert_gate("provider:x", t0, true, 60)?
+            assert !alert_gate("provider:x", t0 + 1_000_000_000i64, true, 60)?
+            assert alert_gate("provider:x", t0 + 61_000_000_000i64, true, 60)?
+            assert alert_gate("provider:x", t0 + 62_000_000_000i64, false, 60)?
+            assert !alert_gate("provider:x", t0 + 63_000_000_000i64, false, 60)?
+            assert !alert_gate("provider:never", t0, false, 60)?
+
+            let .Some(p) = provider_by_slug("runpod")? else { return }
+            let o = gpuvista.domain.Offer.new("RunPod", "runpod", "sum-1", "1x H100")
+            o.gpu_model_key = .Some("h100-80gb")
+            o.per_gpu_usd_h = .Some(2.49)
+            o.total_usd_h = .Some(2.49)
+            o.available_bool = .Some(true)
+            o.availability_known = true
+            let _ = upsert_offer(p.id, o.clone(), now.clone())?
+            let _ = refresh_daily_snapshots(now.clone())?
+            let active = refresh_summary_tables(now.clone())?
+            assert active == 1
+            let gs_n: i64 = sql"SELECT count(*) AS n FROM gpu_summary WHERE model_key = 'h100-80gb' AND offers = 1".scalar<i64>()?
+            assert gs_n == 1
+            let ps_n: i64 = sql"SELECT count(*) AS n FROM provider_summary".scalar<i64>()?
+            assert ps_n == 87
+            let mi_n: i64 = sql"SELECT count(*) AS n FROM market_index WHERE id = 1 AND offers_tracked = 1 AND providers_reporting = 1".scalar<i64>()?
+            assert mi_n == 1
+            let pm = provider_metrics()?
+            assert pm.len() == 87
+        }
+    }
+}
+
+test "per-host rate limiter reserves spaced slots" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_rate")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_rate CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_rate", [])?
+            let _ = setup()?
+            let now_ns: i64 = 1_000_000_000_000i64
+            assert reserve_host_slot("api.example.com", now_ns, 1000)? == 0
+            let w2 = reserve_host_slot("api.example.com", now_ns, 1000)?
+            assert w2 >= 999 && w2 <= 1000
+            let w3 = reserve_host_slot("api.example.com", now_ns, 1000)?
+            assert w3 >= 1999 && w3 <= 2000
+            assert reserve_host_slot("other.example.com", now_ns, 1000)? == 0
+        }
+    }
+}
+
+test "summary refresh recomputes provider stats after materialization" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_summary_refresh")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_summary_refresh CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_summary_refresh", [])?
+            let _ = setup()?
+            let now = "2026-12-31T14:00:00Z"
+            let .Some(runpod) = provider_by_slug("runpod")? else { return }
+            let o1 = gpuvista.domain.Offer.new("RunPod", "runpod", "sumref-rp", "1x H100")
+            o1.gpu_model_key = .Some("h100-80gb")
+            o1.per_gpu_usd_h = .Some(2.49)
+            o1.total_usd_h = .Some(2.49)
+            let _ = upsert_offer(runpod.id, o1.clone(), now.clone())?
+            let _ = refresh_summary_tables(now.clone())?
+            let n1: i64 = sql"SELECT offers FROM provider_summary WHERE provider_id = ${runpod.id}".scalar<i64>()?
+            assert n1 == 1
+
+            let .Some(beam) = provider_by_slug("beam")? else { return }
+            let o2 = gpuvista.domain.Offer.new("Beam", "beam", "sumref-beam", "1x B200")
+            o2.gpu_model_key = .Some("b200-180gb")
+            o2.per_gpu_usd_h = .Some(3.99)
+            o2.total_usd_h = .Some(3.99)
+            let _ = upsert_offer(beam.id, o2.clone(), now.clone())?
+            let _ = refresh_summary_tables("2026-12-31T14:05:00Z")?
+            let nb: i64 = sql"SELECT offers FROM provider_summary WHERE provider_id = ${beam.id}".scalar<i64>()?
+            assert nb == 1
+            let nbm: i64 = sql"SELECT gpu_models FROM provider_summary WHERE provider_id = ${beam.id}".scalar<i64>()?
+            assert nbm == 1
+            let total: i64 = sql"SELECT count(*) AS n FROM provider_summary".scalar<i64>()?
+            assert total == 87
+        }
+    }
+}
+
+test "change tracking counters, daily rollup and payload/run retention" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_change_tracking")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_change_tracking CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_change_tracking", [])?
+            let _ = setup()?
+            let .Some(p) = provider_by_slug("runpod")? else { return }
+            let now = "2026-12-31T05:00:00Z"
+
+            let o = gpuvista.domain.Offer.new("RunPod", "runpod", "ct-1", "1x H100")
+            o.gpu_model_key = .Some("h100-80gb")
+            o.per_gpu_usd_h = .Some(2.49)
+            o.total_usd_h = .Some(2.49)
+            o.available_bool = .Some(true)
+            o.availability_known = true
+            let oid = upsert_offer(p.id, o.clone(), now.clone())?
+
+            let ev_new = insert_history(oid, "2026-12-31T05:00:00Z", .Some(2.49), .Some(2.49), .Some(true), "on_demand")?
+            assert ev_new.is_new
+            assert !ev_new.price_changed
+            assert !ev_new.availability_changed
+            let ev_same = insert_history(oid, "2026-12-31T05:01:00Z", .Some(2.49), .Some(2.49), .Some(true), "on_demand")?
+            assert !ev_same.is_new
+            assert !ev_same.price_changed
+            assert !ev_same.availability_changed
+            let ev_price = insert_history(oid, "2026-12-31T05:02:00Z", .Some(2.39), .Some(2.39), .Some(true), "on_demand")?
+            assert !ev_price.is_new
+            assert ev_price.price_changed
+            assert !ev_price.availability_changed
+            let ev_avail = insert_history(oid, "2026-12-31T05:03:00Z", .Some(2.39), .Some(2.39), .Some(false), "on_demand")?
+            assert !ev_avail.is_new
+            assert !ev_avail.price_changed
+            assert ev_avail.availability_changed
+
+            let run_id = start_fetch_run(p.id, now.clone())?
+            finish_fetch_run_with_changes(run_id, p.id, now.clone(), "ok", 5, 4, 2, 1, 3, 4, 5, .Some(200), 1, 500, .None)?
+            let pc: i64 = sql"SELECT price_changes FROM fetch_runs WHERE id = ${run_id}".scalar<i64>()?
+            let ac: i64 = sql"SELECT availability_changes FROM fetch_runs WHERE id = ${run_id}".scalar<i64>()?
+            let no: i64 = sql"SELECT new_offers FROM fetch_runs WHERE id = ${run_id}".scalar<i64>()?
+            let ro: i64 = sql"SELECT removed_offers FROM fetch_runs WHERE id = ${run_id}".scalar<i64>()?
+            let un: i64 = sql"SELECT unchanged_offers FROM fetch_runs WHERE id = ${run_id}".scalar<i64>()?
+            assert pc == 2
+            assert ac == 1
+            assert no == 3
+            assert ro == 4
+            assert un == 5
+
+            record_provider_change_daily(p.id, "2026-12-31", true, 2, 1, 3, 4, 500, now.clone())?
+            record_provider_change_daily(p.id, "2026-12-31", true, 1, 0, 0, 1, 300, now.clone())?
+            record_provider_change_daily(p.id, "2026-12-31", false, 0, 0, 0, 0, 150, now.clone())?
+            let cycles: i64 = sql"SELECT cycles FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let ok_cycles: i64 = sql"SELECT ok_cycles FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let err_cycles: i64 = sql"SELECT error_cycles FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let pc_sum: i64 = sql"SELECT price_changes FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let ac_sum: i64 = sql"SELECT availability_changes FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let no_sum: i64 = sql"SELECT new_offers FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let ro_sum: i64 = sql"SELECT removed_offers FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            let dur_sum: i64 = sql"SELECT total_duration_ms FROM provider_change_daily WHERE provider_id = ${p.id} AND day = '2026-12-31'::date".scalar<i64>()?
+            assert cycles == 3
+            assert ok_cycles == 2
+            assert err_cycles == 1
+            assert pc_sum == 3
+            assert ac_sum == 1
+            assert no_sum == 3
+            assert ro_sum == 5
+            assert dur_sum == 950
+
+            // Payload/fetch-run retention keeps recent rows and deletes old ones.
+            let old_run = start_fetch_run(p.id, "2026-12-20T00:00:00Z")?
+            let _ = insert_provider_payload(p.id, old_run, "{\"old\":true}", "2026-12-20T00:00:00Z")?
+            let _ = insert_provider_payload(p.id, run_id, "{\"recent\":true}", "2026-12-31T05:00:00Z")?
+            let pruned_payloads = prune_provider_payloads("2026-12-31T00:00:00Z")?
+            assert pruned_payloads == 1
+            let remaining_payloads: i64 = sql"SELECT count(*) AS n FROM provider_payloads".scalar<i64>()?
+            assert remaining_payloads == 1
+            let pruned_runs = prune_fetch_runs("2026-12-30T00:00:00Z")?
+            assert pruned_runs == 1
+            let remaining_runs: i64 = sql"SELECT count(*) AS n FROM fetch_runs".scalar<i64>()?
+            assert remaining_runs == 1
+            let payload_days = setting_text("payload_retention_days", "")?
+            let run_days = setting_text("fetch_runs_retention_days", "")?
+            assert payload_days == "3"
+            assert run_days == "30"
+        }
+    }
+}
+
+test "demo seed inserts a small idempotent catalogue and fresh summaries" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_store_demo_seed")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_store_demo_seed CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_store_demo_seed", [])?
+            let _ = setup()?
+            let now = "2027-01-01T06:00:00Z"
+            assert count_offers()? == 0
+            let n1 = seed_demo_offers(now.clone())?
+            assert n1 == 22
+            assert count_offers()? == 22
+            let live: i64 = sql"SELECT count(*) AS n FROM gpu_offers WHERE stale = FALSE AND source = 'demo'".scalar<i64>()?
+            assert live == 22
+            let hist: i64 = sql"SELECT count(*) AS n FROM price_history".scalar<i64>()?
+            assert hist == 22
+            let n2 = seed_demo_offers(now.clone())?
+            assert n2 == 22
+            assert count_offers()? == 22
+            let hist2: i64 = sql"SELECT count(*) AS n FROM price_history".scalar<i64>()?
+            assert hist2 == 22
+            let runpod_offers: i64 = sql"SELECT offers FROM provider_summary WHERE provider_id = (SELECT id FROM providers WHERE slug = 'runpod')".scalar<i64>()?
+            assert runpod_offers == 4
+        }
+    }
+}

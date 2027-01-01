@@ -1,0 +1,14 @@
+/// GPUVista pipeline — fetch worker, scheduler, ranking and stale sweep.
+Package {
+    name: "gpuvista.pipeline"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Db]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Db]
+    deps: [
+        Dep { name: "gpuvista.domain", caps: [] }
+        Dep { name: "gpuvista.adapters", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "gpuvista.store", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

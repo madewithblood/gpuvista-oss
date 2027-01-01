@@ -1,0 +1,42 @@
+namespace gpuvista.adapters
+
+test "hyperstack parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"[{"id":"row-gpu-l40","name":"L40","value":"0.690000000","original_value":"0.8","discount_applied":true},{"id":"row-vcpu","name":"vCPU","value":"0.010000000"},{"id":"row-gpu-h100","name":"H100","value":2.4},{"id":"row-gpu-4090","name":"RTX 4090","value":"0.44"}]"#)?
+    let ctx = FetchCtx.new("Hyperstack", "hyperstack", "", "")
+    let offers = hyperstack_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].provider == "Hyperstack"
+    assert offers[0].sku == "row-gpu-l40"
+    assert offers[0].config_label == "L40"
+    assert offers[0].gpu_model_key == .Some("l40-48gb")
+    assert offers[0].gpu_count == 1
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert p0 == 0.69
+    assert t0 == 0.69
+    assert mem0 == 48.0
+    assert vram0 == 48.0
+    assert offers[0].available_bool is .None
+    assert offers[0].availability_known == false
+    assert offers[0].source == "api:hyperstack"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "row-gpu-h100"
+    assert offers[1].gpu_model_key == .Some("h100-80gb")
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    assert p1 == 2.4
+    assert mem1 == 80.0
+
+    assert offers[2].sku == "row-gpu-4090"
+    assert offers[2].gpu_model_key == .Some("rtx-4090-24gb")
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    let .Some(t2) = offers[2].total_usd_h else { return }
+    let .Some(mem2) = offers[2].memory_per_gpu_gb else { return }
+    assert p2 == 0.44
+    assert t2 == 0.44
+    assert mem2 == 24.0
+}

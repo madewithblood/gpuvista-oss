@@ -1,0 +1,31 @@
+namespace gpuvista.adapters
+
+test "akash parses median price, Gi memory and availability" {
+    let raw = std.json.Value.parse(r#"{"models":[{"model":"A100","vendor":"NVIDIA","ram":"40Gi","interface":"PCIe","price":{"currency":"USD","med":0.66,"avg":0.7},"availability":{"total":10,"available":4}},{"model":"H100","ram":"80Gi","interface":"SXM","price":{"currency":"USD","med":2.1},"availability":{"available":0}},{"model":"L40S","vendor":"NVIDIA","ram":"48Gi","interface":"PCIe","price":{"currency":"USD","med":"N/A","avg":1.25}},{"vendor":"AMD MI300X","ram":"192Gi","interface":"OAM","price":{"currency":"USD","med":1.8}}]}"#)?
+    let ctx = FetchCtx.new("Akash Network", "akash_network", "", "")
+    let offers = akash_network_parse(raw, ctx)
+    assert offers.len() == 4
+    assert offers[0].sku == "akash_network:a100-40gi-pcie"
+    assert offers[0].gpu_model_key == .Some("a100-40gb")
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 0.66
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 40.0
+    assert offers[0].availability_known
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].capacity_available == .Some(4u64)
+    assert offers[0].stock_label == .Some("available")
+    assert offers[0].config_label == "NVIDIA A100 40Gi PCIe"
+    assert offers[0].source == "api:akash_network"
+    assert offers[1].sku == "akash_network:h100-80gi-sxm"
+    assert offers[1].stock_label == .Some("out of stock")
+    assert offers[1].available_bool == .Some(false)
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 1.25
+    assert offers[2].gpu_model_key == .Some("l40s-48gb")
+    assert offers[3].gpu_model_key == .Some("mi300x-192gb")
+    assert offers[3].config_label == "AMD MI300X AMD MI300X 192Gi OAM"
+    assert offers[3].availability_known == false
+    assert offers[3].available_bool == .None
+    assert offers[0].raw_json.len() > 10
+}

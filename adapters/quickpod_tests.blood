@@ -1,0 +1,26 @@
+namespace gpuvista.adapters
+
+test "quickpod parses model min/max prices and skips laptop gpus" {
+    let raw = std.json.Value.parse(r#"[{"gpu_name":"NVIDIA GeForce RTX 3070","max":0.16,"min":0.11,"available":3,"total":3},{"gpu_name":"NVIDIA GeForce RTX 5090","max":0.9,"min":0.9,"available":1,"total":3},{"gpu_name":"NVIDIA GeForce RTX 3070 Laptop GPU","max":0.1,"min":0.1,"available":1,"total":1},{"gpu_name":"NVIDIA RTX PRO 6000 Blackwell Server Edition","max":2.213,"min":1.613,"available":14,"total":16},{"gpu_name":"NVIDIA GeForce RTX 3060 Ti","max":0.1,"min":0.1,"available":0,"total":2}]"#)?
+    let ctx = FetchCtx.new("QuickPod", "quickpod", "", "")
+    let offers = quickpod_parse(raw, ctx)
+    assert offers.len() == 4
+    assert offers[0].sku == "quickpod:nvidia-geforce-rtx-3070"
+    assert offers[0].gpu_model_key == .Some("rtx-3070-8gb")
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 0.11
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known == true
+    assert offers[0].stock_label == .Some("3/3 available")
+    let .Some(cap0) = offers[0].capacity_available else { return }
+    assert cap0 == 3
+    let .Some(v0) = offers[0].memory_per_gpu_gb else { return }
+    assert v0 == 8.0
+    assert offers[1].gpu_model_key == .Some("rtx-5090-32gb")
+    assert offers[2].gpu_model_key == .Some("rtx-pro-6000-96gb")
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 1.613
+    assert offers[3].available_bool == .Some(false)
+    assert offers[3].stock_label == .Some("0/2 available")
+    assert offers[0].source == "api:quickpod"
+}

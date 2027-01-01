@@ -1,0 +1,122 @@
+/// CloudRift public GPU offers feed (no key).
+/// GET https://api.cloudrift.ai/public/gpu-offers.json
+/// Offers are per-GPU hourly prices by datacenter, billed per second.
+namespace gpuvista.adapters
+
+pub const CLOUDRIFT_URL: str = "https://api.cloudrift.ai/public/gpu-offers.json"
+
+priv fn cloudrift_offer(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !item.is_object() { return }
+    let model = json_text(item, "gpu_model") ?? ""
+    if model.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(model) else { return }
+
+    let base_price = num_field(item, "price_per_gpu_hour")
+    let avail_price = num_field(item, "available_price_per_gpu_hour")
+    let chosen: Option<f64> = match avail_price {
+        .Some(p) => if p > 0.0 { Option<f64>.Some(p) } else { base_price },
+        .None => base_price,
+    }
+    let .Some(per) = clean_price(chosen) else { return }
+
+    let dc = json_text(item, "datacenter") ?? ""
+    let city = json_text(item, "city") ?? ""
+    let country = std.text.upper(std.text.trim(json_text(item, "country") ?? ""))
+    let part = slug_part(model)
+    let dc_part = slug_part(dc)
+    let sku = if dc_part.len() > 0 {
+        if part.len() > 0 { "cloudrift:${part}:${dc_part}" } else { "cloudrift:${dc_part}" }
+    } else if part.len() > 0 {
+        "cloudrift:${part}"
+    } else {
+        "cloudrift:row-${idx}"
+    }
+    if seen.contains(sku.clone()) { return }
+    seen.insert(sku.clone())
+
+    let launch = json_bool(item, "launchable_now")
+    let avail_bool: Option<bool> = launch
+    let known = launch.is_some()
+    let stock: Option<str> = match launch {
+        .Some(b) => .Some(if b { "launchable" } else { "unavailable" }),
+        .None => .None,
+    }
+    let maxq = num_field(item, "max_gpus_launchable_now")
+    let cap: Option<u64> = match maxq {
+        .Some(q) => if q > 0.0 { .Some(q.to_u64()) } else { .None },
+        .None => .None,
+    }
+
+    let vram = num_field(item, "vram_gb")
+    let mem: Option<f64> = match vram {
+        .Some(v) => if v > 0.0 { .Some(v) } else { vram_for_key(.Some(key.clone())) },
+        .None => vram_for_key(.Some(key.clone())),
+    }
+    let vcpus = pos_u64(num_field(item, "vcpu_per_gpu"))
+    let ram = num_field(item, "ram_gb_per_gpu")
+    let disk = num_field(item, "disk_gb_per_gpu")
+
+    let mut_region = ""
+    if city.len() > 0 {
+        mut_region = "${city} (${dc})"
+    } else if dc.len() > 0 {
+        mut_region = dc.clone()
+    }
+
+    let rent_url = json_text(item, "rent_url") ?? ""
+    let offer_url = if rent_url.starts_with("http") { rent_url } else { "https://www.cloudrift.ai/pricing" }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, model.clone())
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = 1
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(per)
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = mem
+    o.vcpus = vcpus
+    o.ram_gb = ram
+    o.storage_gb = disk
+    o.billing = .OnDemand
+    o.available_bool = avail_bool
+    o.availability_known = known
+    o.stock_label = stock
+    o.capacity_available = cap
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    if dc.len() > 0 {
+        o.datacenter_code = .Some("cloudrift:${dc_part}")
+    }
+    if mut_region.len() > 0 {
+        o.region_label = .Some(mut_region)
+    }
+    if country.len() > 0 {
+        o.country_code = .Some(country)
+    }
+    o.offer_url = .Some(offer_url)
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn cloudrift_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    match raw.get_view("offers") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        cloudrift_offer(item, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn cloudrift_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(CLOUDRIFT_URL, [])?
+    cloudrift_parse(raw, ctx)
+}

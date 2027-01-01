@@ -1,0 +1,23 @@
+namespace gpuvista.adapters
+
+test "theta_edgecloud parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"body":[{"id":"vm-42","name":"Theta H100 Node","price_hour":240,"resources":{"gpu_model":"NVIDIA H100 SXM","gpu":2,"cpu":16000,"mem":65536,"storage":"250"}},{"id":"vm-43","name":"Bad","price_hour":"N/A","resources":{"gpu":"H100","gpu":1}}]}"#)?
+    let ctx = FetchCtx.new("Theta EdgeCloud", "theta_edgecloud", "", "")
+    let offers = theta_parse(raw, ctx)
+    assert offers.len() == 1
+    assert offers[0].sku == "theta-vm-42"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].gpu_count == 2
+    assert offers[0].config_label == "2x h100-80gb (Theta H100 Node)"
+    let .Some(per) = offers[0].per_gpu_usd_h else { return }
+    assert per == 1.2
+    let .Some(total) = offers[0].total_usd_h else { return }
+    assert total == 2.4
+    assert offers[0].vcpus == .Some(16u64)
+    let .Some(ram) = offers[0].ram_gb else { return }
+    assert ram == 64.0
+    let .Some(storage) = offers[0].storage_gb else { return }
+    assert storage == 250.0
+    assert offers[0].source == "api:theta_edgecloud"
+    assert offers[0].raw_json.len() > 10
+}

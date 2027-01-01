@@ -1,0 +1,45 @@
+namespace gpuvista.adapters
+
+test "clore parses server pricing, rent status and specs" {
+    let raw = std.json.Value.parse(r#"{"servers":[{"id":123,"specs":{"gpu":"2x RTX 4090","cpus":"32","ram":128,"gpuram":24,"net":{"down":1000,"up":500,"cc":"US"},"disk":"500 GB NVMe"},"partial_gpu_rental":{"total_gpus":2,"available_gpus":1},"price":{"usd":{"on_demand_usd":48}},"gpu_array":["RTX 4090"],"rented":false},{"id":456,"specs":{"gpu":"1x A100 80GB","cpus":"16","ram":64,"net":{"down":200,"up":100,"cc":"DE"},"disk":"100GB"},"partial_gpu_rental":{},"price":{"usd":{"on_demand_usd":24}},"gpu_array":[],"rented":true},{"specs":{"gpu":"RTX 3090"},"price":{"usd":{"on_demand_usd":10}}}]}"#)?
+    let ctx = FetchCtx.new("Clore.ai", "clore_ai", "", "")
+    let offers = clore_ai_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "clore_ai:123"
+    assert offers[0].gpu_model_key == .Some("rtx-4090-24gb")
+    assert offers[0].gpu_count == 2
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 1.0
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 2.0
+    assert offers[0].vcpus == .Some(32u64)
+    let .Some(ram0) = offers[0].ram_gb else { return }
+    assert ram0 == 128.0
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 24.0
+    let .Some(tv0) = offers[0].total_vram_gb else { return }
+    assert tv0 == 48.0
+    let .Some(bw0) = offers[0].network_bandwidth_gbps else { return }
+    assert bw0 == 1.0
+    let .Some(st0) = offers[0].storage_gb else { return }
+    assert st0 == 500.0
+    assert offers[0].country_code == .Some("US")
+    assert offers[0].region_label == .Some("US")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].stock_label == .Some("available")
+    assert offers[0].capacity_available == .Some(1u64)
+    assert offers[0].config_label == "RTX 4090"
+    assert offers[1].sku == "clore_ai:456"
+    assert offers[1].gpu_model_key == .Some("a100-80gb")
+    assert offers[1].gpu_count == 1
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 1.0
+    let .Some(tv1) = offers[1].total_vram_gb else { return }
+    assert tv1 == 80.0
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].availability_known
+    assert offers[1].stock_label == .Some("rented")
+    assert offers[1].capacity_available == .None
+    assert offers[1].raw_json.len() > 10
+}

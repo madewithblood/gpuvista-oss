@@ -1,0 +1,170 @@
+/// VoltageGPU public pricing snapshot (no key).
+/// GET https://voltagegpu.com/api/pricing/snapshot
+/// Publishes per-GPU hourly USD rates, live stock and spot-only flags.
+namespace gpuvista.adapters
+
+pub const VOLTAGEGPU_URL: str = "https://voltagegpu.com/api/pricing/snapshot"
+
+priv fn voltage_value_num(v: std.json.Value) -> Option<f64> {
+    let direct = v.as_f64()
+    if direct is .Some(x) { return finite(x) }
+    match v {
+        .Str { value } => {
+            let s = std.text.trim(value)
+            if s.len() == 0 || s.eq("N/A") { return Option<f64>.None }
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            finite(f)
+        },
+        _ => Option<f64>.None,
+    }
+}
+
+priv fn voltage_num(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => voltage_value_num(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn voltage_bounded_rate(value: Option<f64>) -> Option<f64> {
+    match value {
+        .Some(v) => if v > 0.0 && v <= 1000.0 && std.f64.is_finite(v) {
+            .Some(gpuvista.domain.round_usd(v))
+        } else {
+            Option<f64>.None
+        },
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn voltage_truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { value } => {
+            let x = std.num.parse_f64(value.text) catch { _ => return true }
+            x != 0.0
+        },
+        .Str { value } => value.len() > 0,
+        .List { items } => items.len() > 0,
+        .Object { keys, values } => keys.len() > 0 && values.len() > 0,
+    }
+}
+
+priv fn voltage_first_number(raw: str) -> Option<f64> {
+    let n = raw.len()
+    let i: u64 = 0
+    let start: u64 = n
+    let end: u64 = 0
+    let found = false
+    while i < n {
+        let b = raw.byte(i)
+        if b >= 48 && b <= 57 {
+            start = i
+            let j = i
+            while j < n {
+                let d = raw.byte(j)
+                if d >= 48 && d <= 57 { j += 1 } else { break }
+            }
+            end = j
+            if j < n {
+                if raw.byte(j) == 46 && j + 1 < n {
+                    let d2 = raw.byte(j + 1)
+                    if d2 >= 48 && d2 <= 57 {
+                        let k = j + 1
+                        while k < n {
+                            let d3 = raw.byte(k)
+                            if d3 >= 48 && d3 <= 57 { k += 1 } else { break }
+                        }
+                        end = k
+                    }
+                }
+            }
+            found = true
+            break
+        }
+        i += 1
+    }
+    if !found { return Option<f64>.None }
+    let part = raw[start..end]
+    let f = std.num.parse_f64(part) catch { _ => return Option<f64>.None }
+    finite(f)
+}
+
+priv fn voltage_vram_for(key: Option<str>) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let specs = gpuvista.domain.all_gpu_specs()
+    for s in specs {
+        if s.key.eq(k) {
+            return .Some(s.memory_per_gpu_gb.to_f64())
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn voltage_item(item: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let model = json_text(item, "model") ?? ""
+    let .Some(key) = gpuvista.domain.gpu_key_for(model) else { return }
+    let .Some(per) = voltage_bounded_rate(voltage_num(item, "pricePerHour")) else { return }
+
+    let raw_vram = std.text.trim(json_text(item, "vram") ?? "")
+    let vram: Option<f64> = match voltage_first_number(raw_vram) {
+        .Some(v) => .Some(v),
+        .None => voltage_vram_for(.Some(key.clone())),
+    }
+
+    let cap = voltage_num(item, "available")
+    let avail_bool: Option<bool> = .None
+    let avail_known = false
+    let capacity: Option<u64> = .None
+    let stock: Option<str> = .None
+    if cap is .Some(c) {
+        avail_bool = .Some(c > 0.0)
+        avail_known = true
+        capacity = if c >= 1.0 { .Some(c.to_u64()) } else { Option<u64>.None }
+        stock = .Some(if c > 0.0 { "in_stock" } else { "out_of_stock" })
+    }
+
+    let provider_text = json_text(item, "provider") ?? ""
+    let sku = "voltage-${model}-${provider_text}"
+    let config = "1x ${model} (VoltageGPU)"
+    let spot = match item.get_view("spotOnly") {
+        .Some(v) => voltage_truthy(v),
+        .None => false,
+    }
+    let billing = if spot { gpuvista.domain.Billing.Spot } else { gpuvista.domain.Billing.OnDemand }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = 1
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(per)
+    o.billing = billing
+    o.total_vram_gb = vram
+    o.available_bool = avail_bool
+    o.availability_known = avail_known
+    o.capacity_available = capacity
+    o.stock_label = stock
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn voltage_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let gpus = raw.get("gpus") catch { _ => std.json.Value.Null }
+    if gpus.is_array() {
+        for i in 0..gpus.len() {
+            if gpus.at_view(i) is .Some(it) {
+                voltage_item(it, ctx, mut offers)
+            }
+        }
+    }
+    offers
+}
+
+pub fn voltagegpu_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(VOLTAGEGPU_URL, [])?
+    voltage_parse(raw, ctx)
+}

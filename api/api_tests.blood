@@ -1,0 +1,534 @@
+namespace gpuvista.api
+
+priv fn test_pg_url(schema: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var_non_empty("GPUVISTA_TEST_PG_URL") ?? ""
+    let sep: str = if std.text.contains(base, "?") { "&" } else { "?" }
+    "${base}${sep}options=-csearch_path%3D${schema}"
+}
+
+priv fn resp_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone(),
+        .Bytes(v) => std.text.from_utf8_slice(v.view_of()) ?? "",
+        _ => "",
+    }
+}
+
+priv fn seed_sample_offers() needs { sql.Db } fails { sql.Error } {
+    let p1 = gpuvista.store.provider_by_slug("runpod")?
+    let .Some(runpod) = p1 else { return }
+    let p2 = gpuvista.store.provider_by_slug("vast_ai")?
+    let .Some(vast) = p2 else { return }
+    let now = "2026-12-30T12:00:00Z"
+    let o1 = gpuvista.domain.Offer.new("RunPod", "runpod", "runpod-h100-1", "1x H100 SXM")
+    o1.gpu_model_key = .Some("h100-80gb")
+    o1.gpu_count = 1
+    o1.per_gpu_usd_h = .Some(2.49)
+    o1.total_usd_h = .Some(2.49)
+    o1.available_bool = .Some(true)
+    o1.availability_known = true
+    o1.stock_label = .Some("in_stock")
+    o1.region_label = .Some("US")
+    let oid1 = gpuvista.store.upsert_offer(runpod.id, o1.clone(), now.clone())?
+    let _ = gpuvista.store.insert_history(oid1, now.clone(), o1.per_gpu_usd_h, o1.total_usd_h, o1.available_bool, "on_demand")?
+
+    let o2 = gpuvista.domain.Offer.new("RunPod", "runpod", "runpod-h100-2", "2x H100 SXM")
+    o2.gpu_model_key = .Some("h100-80gb")
+    o2.gpu_count = 2
+    o2.per_gpu_usd_h = .Some(2.19)
+    o2.total_usd_h = .Some(4.38)
+    o2.available_bool = .Some(true)
+    o2.availability_known = true
+    o2.stock_label = .Some("in_stock")
+    let _ = gpuvista.store.upsert_offer(runpod.id, o2.clone(), now.clone())?
+
+    let o3 = gpuvista.domain.Offer.new("Vast.ai", "vast_ai", "vast-a100-1", "1x A100 SXM4")
+    o3.gpu_model_key = .Some("a100-80gb")
+    o3.gpu_count = 1
+    o3.per_gpu_usd_h = .Some(1.12)
+    o3.total_usd_h = .Some(1.12)
+    o3.available_bool = .Some(true)
+    o3.availability_known = true
+    o3.stock_label = .Some("in_stock")
+    let oid3 = gpuvista.store.upsert_offer(vast.id, o3.clone(), now.clone())?
+    let _ = gpuvista.store.insert_history(oid3, now.clone(), o3.per_gpu_usd_h, o3.total_usd_h, o3.available_bool, "on_demand")?
+}
+
+test "api serves health, catalog, providers and offers over loopback" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_api_health")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_api_health CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_api_health", [])?
+        let _ = gpuvista.store.setup()?
+        let _ = seed_sample_offers()?
+        provide { GpuApi.Live } {
+            provide { GpuApi.Http.App, HardenedApp, http.Call.Loopback } {
+                let api = GpuApi.Http.Client { base: "http://local" }
+                let h = api.health()?
+                assert h.ok
+                assert h.providers == 87
+                assert h.gpu_models == 49
+                assert h.offers == 3
+                let models = api.gpu_models()?
+                assert models.len() == 49
+                let h100 = api.gpu_model("h100-80gb")?
+                assert h100.vendor == "NVIDIA"
+                let provs = api.providers(.None, .None, .None, .None, .None, .None, .None)?
+                assert provs.len() == 87
+                let rp = api.provider("runpod")?
+                assert rp.name == "RunPod"
+                let meds = api.medians()?
+                assert meds.len() == 49
+                let offers = api.offers(.Some("h100-80gb"), .None, .None, .None, .None, .None, .None, .None, .None, .None, .None)?
+                assert offers.len() == 2
+                assert offers[0].per_gpu_usd_h == .Some(2.19)
+                let cov = api.coverage()?
+                assert cov.len() >= 2
+                let hist = api.history("h100-80gb", .None)?
+                assert hist.len() == 1
+                let html = resp_text(http.call(.Get, "/"))
+                assert std.text.contains(html, "Know what a GPU costs")
+                assert std.text.contains(html, "color-scheme")
+            }
+        }
+        }
+    }
+}
+
+test "web pages and seo routes answer 200 with fresh content" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_api_web")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_api_web CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_api_web", [])?
+        let _ = gpuvista.store.setup()?
+        let _ = seed_sample_offers()?
+        provide { GpuApi.Live } {
+            provide { GpuApi.Http.App, HardenedApp, http.Call.Loopback } {
+                let home = http.call(.Get, "/")
+                assert home.status == 200u16
+                let hb = resp_text(home)
+                assert std.text.contains(hb, "GPUVista")
+                assert std.text.contains(hb, "Today's cheapest by GPU")
+                assert std.text.contains(hb, "Checked")
+
+                let gpus = http.call(.Get, "/gpus")
+                assert gpus.status == 200u16
+                assert std.text.contains(resp_text(gpus), "H100 80GB")
+                let gpus_filtered = http.call(.Get, "/gpus?gpu_class=datacenter&memory_min=80&sort=price_asc&in_stock=1")
+                assert gpus_filtered.status == 200u16
+                let gfb = resp_text(gpus_filtered)
+                assert std.text.contains(gfb, "H100 80GB")
+                assert std.text.contains(gfb, "A100 80GB")
+                let gpus_empty = http.call(.Get, "/gpus?memory_min=999")
+                assert gpus_empty.status == 200u16
+                assert std.text.contains(resp_text(gpus_empty), "No GPU models match")
+
+                let detail = http.call(.Get, "/gpus/h100-80gb")
+                assert detail.status == 200u16
+                let db = resp_text(detail)
+                assert std.text.contains(db, "H100 80GB")
+                assert std.text.contains(db, "LOWEST LISTED")
+                assert std.text.contains(db, "CONFIRMED IN STOCK")
+                assert std.text.contains(db, "MARKET MEDIAN")
+                assert std.text.contains(db, "RunPod")
+                assert std.text.contains(db, "application/ld+json")
+                assert std.text.contains(db, "Price history is collecting")
+                assert std.text.contains(db, "rel=\"noopener noreferrer\"")
+                let detail_filtered = http.call(.Get, "/gpus/h100-80gb?billing=spot&available_mode=all&country=IN&sort=price_desc&range=3m")
+                assert detail_filtered.status == 200u16
+                assert std.text.contains(resp_text(detail_filtered), "No offers match these filters")
+
+                let search = http.call(.Get, "/search?q=h100")
+                assert search.status == 200u16
+                assert std.text.contains(resp_text(search), "Matching GPUs")
+                let search_prov = http.call(.Get, "/search?q=runpod")
+                assert search_prov.status == 200u16
+                assert std.text.contains(resp_text(search_prov), "Matching providers")
+                let search_none = http.call(.Get, "/search?q=zzzzzz")
+                assert search_none.status == 200u16
+                assert std.text.contains(resp_text(search_none), "No exact matches")
+
+                let missing = http.call(.Get, "/gpus/does-not-exist")
+                assert missing.status == 404u16
+                let no_workloads = http.call(.Get, "/workloads")
+                assert no_workloads.status == 404u16
+                let no_llm = http.call(.Get, "/v1/llm-models")
+                assert no_llm.status == 404u16
+
+                let provs = http.call(.Get, "/providers")
+                assert provs.status == 200u16
+                assert std.text.contains(resp_text(provs), "RunPod")
+                let provs_filtered = http.call(.Get, "/providers?q=runpod&sort=price_asc")
+                assert provs_filtered.status == 200u16
+                assert std.text.contains(resp_text(provs_filtered), "RunPod")
+                let provs_all = http.call(.Get, "/providers")
+                assert std.text.contains(resp_text(provs_all), "Provider gap vs market median")
+                let prov = http.call(.Get, "/providers/runpod")
+                assert prov.status == 200u16
+                let pb = resp_text(prov)
+                assert std.text.contains(pb, "RunPod")
+                assert std.text.contains(pb, "Visit provider")
+                assert std.text.contains(pb, "Live GPU prices at RunPod")
+                let missing_prov = http.call(.Get, "/providers/nope-nope")
+                assert missing_prov.status == 404u16
+
+                let cmp = http.call(.Get, "/compare?gpus=h100-80gb,a100-80gb")
+                assert cmp.status == 200u16
+                let cmpb = resp_text(cmp)
+                assert std.text.contains(cmpb, "H100 80GB")
+                assert std.text.contains(cmpb, "A100 80GB")
+
+                let cmp2 = http.call(.Get, "/compare?gpus=h100-80gb,a100-80gb,h100-80gb,unknown-gpu")
+                assert cmp2.status == 200u16
+                let c2b = resp_text(cmp2)
+                assert std.text.contains(c2b, "SELECTED · 2/4")
+                assert std.text.contains(c2b, "Shareable compare URL")
+                assert std.text.contains(c2b, "Ignored unknown GPU key")
+
+                let calc = http.call(.Get, "/calculator?gpu=h100-80gb&hours=10&count=2&days=5&billing=on_demand")
+                assert calc.status == 200u16
+                let cb = resp_text(calc)
+                assert std.text.contains(cb, "ESTIMATE · RENT")
+                assert std.text.contains(cb, "720h = 30 days")
+                assert std.text.contains(cb, "Shareable URL")
+                let calc_buy = http.call(.Get, "/calculator?gpu=h100-80gb&tab=buy&buy_price=25000&kwh=0.12&years=3&residual=25")
+                assert calc_buy.status == 200u16
+                let cbb = resp_text(calc_buy)
+                assert std.text.contains(cbb, "BUY ASSUMPTIONS")
+                assert std.text.contains(cbb, "Break-even")
+                let calc_bad = http.call(.Get, "/calculator?gpu=no-such-gpu")
+                assert calc_bad.status == 404u16
+                assert std.text.contains(resp_text(calc_bad), "Unknown GPU model")
+
+                for path in ["/market", "/market/weekly", "/deals", "/clusters", "/best-cloud-gpu"] {
+                    let r = http.call(.Get, path)
+                    assert r.status == 200u16
+                }
+                let market = http.call(.Get, "/market?gpu=h100-80gb&range=3m")
+                assert market.status == 200u16
+                let mkb = resp_text(market)
+                assert std.text.contains(mkb, "Index median")
+                assert std.text.contains(mkb, "Availability history")
+                assert std.text.contains(mkb, "History is collecting")
+                let weekly = http.call(.Get, "/market/weekly")
+                assert weekly.status == 200u16
+                let wb = resp_text(weekly)
+                assert std.text.contains(wb, "GPU movers this week")
+                assert std.text.contains(wb, "Download 7-day CSV")
+                let csv = http.call(.Get, "/exports/movers.csv?days=7")
+                assert csv.status == 200u16
+                assert std.text.contains(resp_text(csv), "gpu_model_key,marketing_name")
+                let svg = http.call(.Get, "/exports/movers.svg?days=30")
+                assert svg.status == 200u16
+                assert std.text.contains(resp_text(svg), "<svg")
+                assert std.text.contains(resp_text(svg), "30 days")
+                let ghcsv = http.call(.Get, "/exports/gpu-history.csv?gpu=h100-80gb&range=6m")
+                assert ghcsv.status == 200u16
+                let ghb = resp_text(ghcsv)
+                assert std.text.contains(ghb, "gpu_model_key,day,lowest_usd_h")
+
+                let sitemap = http.call(.Get, "/sitemap.xml")
+                assert sitemap.status == 200u16
+                let smb = resp_text(sitemap)
+                assert std.text.contains(smb, "sitemap")
+                assert std.text.contains(smb, "/gpus/h100-80gb")
+                assert std.text.contains(smb, "/providers/runpod")
+                assert std.text.contains(smb, "/methodology")
+                let robots = http.call(.Get, "/robots.txt")
+                assert robots.status == 200u16
+                assert std.text.contains(resp_text(robots), "Sitemap:")
+                let llms = http.call(.Get, "/llms.txt")
+                assert llms.status == 200u16
+                assert std.text.contains(resp_text(llms), "GPUVista")
+
+                let method = http.call(.Get, "/methodology")
+                assert method.status == 200u16
+                let mb = resp_text(method)
+                assert std.text.contains(mb, "two-stage median")
+                assert std.text.contains(mb, "720 hours")
+                assert std.text.contains(mb, "Ranking and disclosure")
+
+                let font = http.call(.Get, "/static/fonts/IBMPlexSans-normal-400.woff2")
+                assert font.status == 200u16
+                match font.body {
+                    .Bytes(b) => assert b.len() > 1000u64,
+                    _ => assert false,
+                }
+                let no_font = http.call(.Get, "/static/fonts/nope.woff2")
+                assert no_font.status == 404u16
+
+                let api_offers = http.call(.Get, "/v1/offers?provider=runpod")
+                assert api_offers.status == 200u16
+                assert std.text.contains(resp_text(api_offers), "runpod-h100-2")
+            }
+        }
+        }
+    }
+}
+
+test "m2 api supports summaries, search, filtered offers and market overview" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_api_m2")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_api_m2 CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_api_m2", [])?
+        let _ = gpuvista.store.setup()?
+        let _ = seed_sample_offers()?
+        let _ = gpuvista.store.refresh_daily_snapshots("2026-12-01T12:00:00Z")?
+        let _ = sql.exec(
+            "INSERT INTO gpu_daily_snapshots(gpu_model_key, day, lowest_usd_h, median_usd_h, providers, offers, in_stock_offers, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [sql.text("h100-80gb"), sql.text("2026-11-24"), sql.real(1.8), sql.real(2.0), sql.int(1), sql.int(1), sql.int(1), sql.text("2026-11-24T12:00:00Z")],
+        )?
+        provide { GpuApi.Live } {
+            provide { GpuApi.Http.App, HardenedApp, http.Call.Loopback } {
+                let api = GpuApi.Http.Client { base: "http://local" }
+                let sum = api.gpu_summaries(.Some("h100"), .None, .None, .Some(80), .Some("runpod"), .None, .None, .None, .Some("price_asc"), .None, .None)?
+                assert sum.len() == 1
+                assert sum[0].model_key == "h100-80gb"
+                assert sum[0].offers == 2
+                assert sum[0].providers == 1
+                assert sum[0].lowest_usd_h == .Some(2.19)
+                assert sum[0].median_usd_h == .Some(2.34)
+
+                let empty = api.gpu_summaries(.Some("no-such-gpu"), .None, .None, .None, .None, .None, .None, .None, .None, .None, .None)?
+                assert empty.len() == 0
+
+                let provs = api.providers(.Some("runpod"), .None, .None, .None, .Some("offers_desc"), .None, .None)?
+                assert provs.len() == 1
+                assert provs[0].slug == "runpod"
+                assert provs[0].offers == 2
+                let rp = api.provider("runpod")?
+                assert rp.gpu_models == 1
+                assert rp.lowest_usd_h == .Some(2.19)
+                let missing_http = http.call(.Get, "/v1/providers/does-not-exist")
+                assert missing_http.status == 404u16
+
+                let offers = api.offers(.Some("h100-80gb"), .Some("runpod"), .None, .None, .Some("2.2"), .None, .None, .Some("in_stock"), .Some("price_desc"), .None, .None)?
+                assert offers.len() == 1
+                assert offers[0].sku == "runpod-h100-1"
+                assert offers[0].provider_website_url.len() > 0
+                let cheapest = api.offers(.Some("h100-80gb"), .None, .None, .None, .None, .Some("2.3"), .None, .None, .None, .None, .None)?
+                assert cheapest.len() == 1
+
+                let sr = api.search("h100", .None)?
+                assert sr.gpus.len() >= 1
+                let sr2 = api.search("runpod", .None)?
+                assert sr2.providers.len() == 1
+                let sr_empty = api.search("", .None)?
+                assert sr_empty.gpus.len() == 0
+
+                let hist = api.gpu_history("h100-80gb", .Some("6m"))?
+                assert hist.len() == 2
+                assert hist[0].day == "2026-11-24"
+                assert hist[1].day == "2026-12-01"
+
+                let ov = api.market_overview()?
+                assert ov.movers_7d.len() == 1
+                assert ov.movers_30d.len() == 0
+                assert ov.as_of == .Some("2026-12-01")
+                assert ov.gpus_tracked == 49
+                assert ov.offers_tracked == 3
+                assert !ov.insufficient_history
+
+                let h1 = http.call(.Get, "/v1/gpu-summaries?q=h100&sort=price_asc")
+                assert h1.status == 200u16
+                let h1b = resp_text(h1)
+                assert std.text.contains(h1b, "h100-80gb")
+                assert std.text.contains(h1b, "lowest_usd_h")
+                let h2 = http.call(.Get, "/v1/providers?q=runpod")
+                assert h2.status == 200u16
+                assert std.text.contains(resp_text(h2), "runpod")
+                let h3 = http.call(.Get, "/v1/offers?gpu=h100-80gb&sort=price_desc&available_mode=in_stock&min_price=2.2")
+                assert h3.status == 200u16
+                assert std.text.contains(resp_text(h3), "runpod-h100-1")
+                let h4 = http.call(.Get, "/v1/search?q=runpod")
+                assert h4.status == 200u16
+                assert std.text.contains(resp_text(h4), "providers")
+                let h5 = http.call(.Get, "/v1/market/overview")
+                assert h5.status == 200u16
+                let h5b = resp_text(h5)
+                assert std.text.contains(h5b, "movers_7d")
+                assert std.text.contains(h5b, "h100-80gb")
+                let h6 = http.call(.Get, "/v1/gpu-history?gpu=h100-80gb&range=3m")
+                assert h6.status == 200u16
+                assert std.text.contains(resp_text(h6), "2026-11-24")
+            }
+        }
+        }
+    }
+}
+
+test "hardening scheduler health endpoint and response security headers" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_api_hardening")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = sql.exec("DROP SCHEMA IF EXISTS t_api_hardening CASCADE", [])?
+        let _ = sql.exec("CREATE SCHEMA t_api_hardening", [])?
+        let _ = gpuvista.store.setup()?
+        provide { GpuApi.Live } {
+            provide { GpuApi.Http.App, HardenedApp, http.Call.Loopback } {
+                let api = GpuApi.Http.Client { base: "http://local" }
+                let live = http.call(.Get, "/health/live")
+                assert live.status == 200u16
+                assert std.text.contains(resp_text(live), "\"ok\":true")
+                let ready = http.call(.Get, "/health/ready")
+                assert ready.status == 200u16
+                let rb = resp_text(ready)
+                assert std.text.contains(rb, "\"ok\":true")
+                assert std.text.contains(rb, "\"schema_version\":4")
+                let metrics0 = http.call(.Get, "/metrics")
+                assert metrics0.status == 200u16
+                assert std.text.contains(resp_text(metrics0), "gpuvista_up 1")
+                assert std.text.contains(resp_text(metrics0), "gpuvista_scheduler_ok 0")
+
+                let sh0 = http.call(.Get, "/v1/health/scheduler")
+                assert sh0.status == 503u16
+                let sh0b = http.call(.Get, "/health/scheduler")
+                assert sh0b.status == 503u16
+                let now = std.time.format_rfc3339(std.sys.Clock.wall())
+                let _ = gpuvista.store.set_setting_text("scheduler_last_tick_at", now.clone())?
+                let _ = gpuvista.store.set_setting_text("scheduler_last_ok_at", now.clone())?
+                let _ = gpuvista.store.set_setting_text("scheduler_tick_count", "1")?
+                let sh1 = http.call(.Get, "/v1/health/scheduler")
+                assert sh1.status == 200u16
+                assert std.text.contains(resp_text(sh1), "\"ok\":true")
+                let sh1b = http.call(.Get, "/health/scheduler")
+                assert sh1b.status == 200u16
+                let metrics1 = http.call(.Get, "/metrics")
+                assert metrics1.status == 200u16
+                let mb = resp_text(metrics1)
+                assert std.text.contains(mb, "gpuvista_scheduler_ok 1")
+                assert std.text.contains(mb, "gpuvista_scheduler_ticks 1")
+                assert std.text.contains(mb, "gpuvista_offers_total")
+                let h = api.health()?
+                assert h.scheduler_ok
+                assert h.scheduler_ticks == 1
+                let home = http.call(.Get, "/")
+                assert home.status == 200u16
+                assert home.header("x-content-type-options") == .Some("nosniff")
+                match home.header("content-security-policy") {
+                    .Some(v) => assert std.text.contains(v, "default-src 'self'"),
+                    .None => assert false,
+                }
+                let font = http.call(.Get, "/static/fonts/IBMPlexSans-normal-400.woff2")
+                assert font.status == 200u16
+                match font.header("cache-control") {
+                    .Some(v) => assert std.text.contains(v, "immutable"),
+                    .None => assert false,
+                }
+            }
+        }
+        }
+    }
+}
+
+test "hardening middleware: headers, etag/304, cors, rate limit, 404, body cap" {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = test_pg_url("t_api_hard")
+        let pool = sql.pg.Pool.open_url(url)?
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool), std.sys.Clock.Live, std.sys.Random.Live } {
+            let _ = sql.exec("DROP SCHEMA IF EXISTS t_api_hard CASCADE", [])?
+            let _ = sql.exec("CREATE SCHEMA t_api_hard", [])?
+            let _ = gpuvista.store.setup()?
+            let _ = seed_sample_offers()?
+            let _ = sql.exec("UPDATE providers SET last_success_at = now() WHERE slug = 'runpod'", [])?
+            provide { GpuApi.Live } {
+                provide { GpuApi.Http.App, HardenedApp, http.Call.Loopback } {
+                    let home = http.call(.Get, "/")
+                    assert home.status == 200u16
+                    assert home.header("x-content-type-options") == .Some("nosniff")
+                    assert home.header("x-frame-options") == .Some("DENY")
+                    assert home.header("strict-transport-security") == .Some("max-age=31536000; includeSubDomains")
+                    assert std.text.contains(home.header("content-security-policy") ?? "", "default-src 'self'")
+                    assert home.header("cache-control") == .Some("public, max-age=60, stale-while-revalidate=300")
+                    assert home.header("last-modified") is .Some(_)
+                    assert std.text.starts_with(home.header("x-request-id") ?? "", "gv-")
+                    let etag = home.header("etag") ?? ""
+                    assert etag.len() > 2u64
+                    let body = resp_text(home)
+                    assert std.text.contains(body, "og:image")
+                    assert std.text.contains(body, "twitter:card")
+                    assert std.text.contains(body, "/static/favicon.svg")
+                    let cached = http.call(.Get, "/", "If-None-Match: ${etag}\r\n")
+                    assert cached.status == 304u16
+                    assert cached.header("etag") == .Some(etag)
+                    assert cached.header("x-content-type-options") == .Some("nosniff")
+
+                    // CORS allowlist + preflight.
+                    let allowed = http.call(.Get, "/v1/datacenters", "Origin: https://gpuvista.com\r\n")
+                    assert allowed.status == 200u16
+                    assert allowed.header("access-control-allow-origin") == .Some("https://gpuvista.com")
+                    let denied = http.call(.Get, "/v1/datacenters", "Origin: https://evil.example\r\n")
+                    assert denied.status == 200u16
+                    assert denied.header("access-control-allow-origin") is .None
+                    let pre = http.call(.Options, "/v1/offers", "Origin: https://www.gpuvista.com\r\nAccess-Control-Request-Method: GET\r\n")
+                    assert pre.status == 204u16
+                    assert pre.header("access-control-allow-origin") == .Some("https://www.gpuvista.com")
+                    assert pre.header("access-control-allow-methods") == .Some("GET, HEAD, OPTIONS")
+                    let pre_bad = http.call(.Options, "/v1/offers", "Origin: https://evil.example\r\nAccess-Control-Request-Method: GET\r\n")
+                    assert pre_bad.status == 204u16
+                    assert pre_bad.header("access-control-allow-origin") is .None
+
+                    // Custom HTML 404 vs JSON 404 for API.
+                    let miss = http.call(.Get, "/definitely-not-a-page")
+                    assert miss.status == 404u16
+                    assert std.text.contains(miss.content_type, "text/html")
+                    assert std.text.contains(resp_text(miss), "That page is not on the price deck")
+                    assert miss.header("cache-control") == .Some("no-store")
+                    let api_miss = http.call(.Get, "/v1/not-a-route")
+                    assert api_miss.status == 404u16
+                    assert std.text.contains(api_miss.content_type, "application/json")
+                    assert std.text.contains(resp_text(api_miss), "not_found")
+
+                    // Body cap.
+                    let big = http.call(.Post, "/v1/offers", "Content-Length: 2000000\r\n", "")
+                    assert big.status == 413u16
+
+                    // Static social/favicon assets + accessibility/search pagination/compare bars.
+                    let og = http.call(.Get, "/og.png")
+                    assert og.status == 200u16
+                    assert std.text.contains(og.content_type, "image/png")
+                    match og.body { .Bytes(v) => assert v.len() > 1000u64, _ => assert false }
+                    let fav = http.call(.Get, "/static/favicon.svg")
+                    assert fav.status == 200u16
+                    assert std.text.contains(fav.content_type, "image/svg+xml")
+                    let gpus = http.call(.Get, "/gpus")
+                    assert gpus.status == 200u16
+                    let gb = resp_text(gpus)
+                    assert std.text.contains(gb, "scope=\"col\"")
+                    assert std.text.contains(gb, "<caption")
+                    let search2 = http.call(.Get, "/search?q=rtx&page=2")
+                    assert search2.status == 200u16
+                    assert std.text.contains(resp_text(search2), "page 2/")
+                    assert std.text.contains(resp_text(search2), "Search pagination")
+                    let cmp = http.call(.Get, "/compare?gpus=h100-80gb,a100-80gb")
+                    assert cmp.status == 200u16
+                    assert std.text.contains(resp_text(cmp), "compare-bars")
+
+                    // Rate limit: 120 API req/min/IP, 121st is 429; other IP unaffected.
+                    for i in 0..121 {
+                        let r = http.call(.Get, "/v1/datacenters", "CF-Connecting-IP: 203.0.113.10\r\n")
+                        if i == 120 {
+                            assert r.status == 429u16
+                            assert r.header("retry-after") is .Some(_)
+                            assert std.text.contains(resp_text(r), "rate_limit_exceeded")
+                        }
+                    }
+                    let other_ip = http.call(.Get, "/v1/datacenters", "CF-Connecting-IP: 203.0.113.11\r\n")
+                    assert other_ip.status == 200u16
+                }
+            }
+        }
+    }
+}

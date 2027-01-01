@@ -1,0 +1,236 @@
+/// Vultr GPU plans from the List Plans API (optional Bearer key).
+namespace gpuvista.adapters
+
+pub const VULTR_URL: str = "https://api.vultr.com/v2/plans"
+pub const VULTR_METAL_URL: str = "https://api.vultr.com/v2/plans-metal"
+
+priv fn vultr_num_value(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(x) => finite(x),
+        .None => match v.as_str_view() {
+            .Some(s) => {
+                let trimmed = std.text.trim(s)
+                if trimmed.len() == 0 { return .None }
+                let f = std.num.parse_f64(trimmed) catch { _ => return .None }
+                finite(f)
+            }
+            .None => Option<f64>.None,
+        },
+    }
+}
+
+priv fn vultr_num_at(item: std.json.Value, key: str) -> Option<f64> {
+    match item.get_view(key) {
+        .Some(v) => vultr_num_value(v),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn vultr_positive_int_at(item: std.json.Value, key: str) -> Option<u64> {
+    match vultr_num_at(item, key) {
+        .Some(f) => if f < 1.0 { Option<u64>.None } else { .Some(f.to_u64()) },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn vultr_truthy_val(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { value } => {
+            let parsed = std.num.parse_f64(value.text) catch { _ => 1.0 }
+            parsed != 0.0
+        }
+        .Str { value } => value.len() > 0,
+        .List { items } => items.len() > 0,
+        .Object { keys, .. } => keys.len() > 0,
+    }
+}
+
+priv fn vultr_value_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => Option<str>.None,
+    }
+}
+
+priv fn vultr_part_allowed(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45
+}
+
+priv fn vultr_slug_part(value: str) -> str {
+    let lower = std.text.lower(value)
+    let raw = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if vultr_part_allowed(b) {
+            if pending { raw.push("-") }
+            pending = false
+            raw.push(lower[i..i + 1])
+        } else {
+            pending = true
+        }
+    }
+    let start = 0
+    while start < raw.len() && raw.byte(start) == 45 { start += 1 }
+    let end = raw.len()
+    while end > start && raw.byte(end - 1) == 45 { end -= 1 }
+    raw[start..end].clone()
+}
+
+priv fn vultr_round2(x: f64) -> f64 {
+    let scaled = x * 100.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    r.to_i64().to_f64() / 100.0
+}
+
+priv fn vultr_vram_for(key: Option<str>, gpus: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * gpus.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn vultr_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let plans: std.json.Value = if raw.is_array() {
+        raw.clone()
+    } else if raw.is_object() {
+        match raw.get_view("plans") {
+            .Some(p) => if p.is_array() && p.len() > 0 { p.to_owned() } else {
+                match raw.get_view("plans_metal") {
+                    .Some(m) => if m.is_array() && m.len() > 0 { m.to_owned() } else { std.json.Value.Null },
+                    .None => std.json.Value.Null,
+                }
+            },
+            .None => match raw.get_view("plans_metal") {
+                .Some(m) => if m.is_array() && m.len() > 0 { m.to_owned() } else { std.json.Value.Null },
+                .None => std.json.Value.Null,
+            },
+        }
+    } else {
+        std.json.Value.Null
+    }
+    if !plans.is_array() || plans.len() == 0 { return offers }
+
+    for i in 0..plans.len() {
+        if plans.at_view(i) is .Some(pl) {
+            if !pl.is_object() { continue }
+            let gpus_opt = vultr_positive_int_at(pl, "gpu_count")
+            let .Some(gpus) = gpus_opt else { continue }
+            let gpu_type = json_text(pl, "gpu_type") ?? ""
+            let key_gpu = gpuvista.domain.gpu_key_for(gpu_type)
+            if key_gpu is .None { continue }
+            let hourly = vultr_num_at(pl, "hourly_cost")
+            let .Some(whole) = hourly else { continue }
+            let per_candidate = per_gpu(hourly, gpus)
+            let per: Option<f64> = match per_candidate {
+                .Some(p) => if p > 0.0 && p <= 1000.0 { .Some(p) } else { Option<f64>.None },
+                .None => Option<f64>.None,
+            }
+            let .Some(per_v) = per else { continue }
+
+            let published = vultr_num_at(pl, "gpu_vram_gb")
+            let vram: Option<f64> = match published {
+                .Some(v) => .Some(v),
+                .None => vultr_vram_for(key_gpu.clone(), gpus),
+            }
+            let ram_gb: Option<f64> = match vultr_num_at(pl, "ram") {
+                .Some(mb) => .Some(vultr_round2(mb / 1024.0)),
+                .None => Option<f64>.None,
+            }
+            let storage_gb = vultr_num_at(pl, "disk")
+
+            let dc_opt: Option<str> = match pl.get_view("locations") {
+                .Some(locs) => {
+                    if locs.is_array() && locs.len() > 0 {
+                        match locs.at_view(0) {
+                            .Some(first) => if first.is_null() { Option<str>.None } else { vultr_value_text(first) },
+                            .None => Option<str>.None,
+                        }
+                    } else {
+                        Option<str>.None
+                    }
+                }
+                .None => Option<str>.None,
+            }
+
+            let vcpu_key: str = match pl.get_view("vcpu_count") {
+                .Some(v) => if vultr_truthy_val(v) { "vcpu_count" } else { "cpu_count" },
+                .None => "cpu_count",
+            }
+            let vcpus = vultr_positive_int_at(pl, vcpu_key)
+
+            let key_text = match key_gpu.clone() { .Some(k) => k, .None => "" }
+            let label_name = if gpu_type.len() > 0 { gpu_type.clone() } else { key_text }
+            let label = "${gpus}x ${label_name}"
+            let plan_id = json_text(pl, "id") ?? ""
+            let id_part = vultr_slug_part(plan_id)
+            let sku = "${ctx.slug}-${id_part}"
+
+            let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, label)
+            o.gpu_model_key = key_gpu.clone()
+            o.gpu_count = gpus
+            o.per_gpu_usd_h = .Some(per_v)
+            o.total_usd_h = .Some(whole)
+            o.currency = "USD"
+            o.billing = .OnDemand
+            o.vcpus = vcpus
+            o.ram_gb = ram_gb
+            o.total_vram_gb = vram
+            o.storage_gb = storage_gb
+            o.datacenter_code = dc_opt.clone()
+            o.source = "api:${ctx.slug}"
+            set_raw(mut o, pl)
+            offers.push(move o)
+        }
+    }
+    offers
+}
+
+priv fn vultr_get(url: str, headers: [(str, str)]) -> Option<std.json.Value> needs { http.Client } {
+    let payload = get_json(url, headers) catch { _ => return Option<std.json.Value>.None }
+    .Some(payload)
+}
+
+priv fn vultr_merge(
+    mut offers: Vec<gpuvista.domain.Offer>,
+    mut seen: Set<str>,
+    move batch: Vec<gpuvista.domain.Offer>,
+) {
+    for o in move batch {
+        if seen.contains(o.sku.clone()) { continue }
+        let inserted = seen.insert(o.sku.clone())
+        let _ = inserted
+        offers.push(move o)
+    }
+}
+
+pub fn vultr_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let key = if ctx.api_key.len() > 0 { ctx.api_key.clone() } else { ctx.extra_key.clone() }
+    let headers: [(str, str)] = if key.len() > 0 { [("Authorization", "Bearer ${key}")] } else { [] }
+    let raw = get_json(VULTR_URL, headers)?
+    let plans_batch = vultr_parse(raw, ctx)
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    vultr_merge(mut offers, mut seen, move plans_batch)
+    match vultr_get(VULTR_METAL_URL, headers) {
+        .Some(metal_raw) => {
+            let metal_batch = vultr_parse(metal_raw, ctx)
+            vultr_merge(mut offers, mut seen, move metal_batch)
+        }
+        .None => ()
+    }
+    offers
+}

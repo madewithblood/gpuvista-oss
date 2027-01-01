@@ -1,0 +1,34 @@
+namespace gpuvista.adapters
+
+test "beam parses on-demand and spot GPU market rows" {
+    let raw = std.json.Value.parse(r#"{"pageProps":{"market":{"gpus":[{"name":"B300","vramGb":288,"machine":{"gpus":8,"price":14.51,"spot":false,"last":false}},{"name":"H100","vramGb":80,"machine":{"gpus":1,"price":3.44,"spot":false,"last":false}}],"spot":[{"name":"B300","vramGb":288,"machine":{"gpus":8,"price":5.85,"spot":true,"last":false}}]}}}"#)?
+    let ctx = FetchCtx.new("Beam", "beam", "", "")
+    let offers = beam_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "beam:on_demand:b300"
+    assert offers[0].gpu_model_key == .Some("b300-288gb")
+    assert offers[0].gpu_count == 8
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 14.51
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 116.08
+    let .Some(m0) = offers[0].memory_per_gpu_gb else { return }
+    assert m0 == 288.0
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 2304.0
+    assert offers[0].billing.as_db() == "on_demand"
+    assert offers[1].sku == "beam:on_demand:h100"
+    assert offers[1].gpu_count == 1
+    assert offers[2].sku == "beam:spot:b300"
+    assert offers[2].billing.as_db() == "spot"
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 == 5.85
+    assert offers[0].source == "api:beam"
+    assert offers[0].raw_json.len() > 10
+}
+
+test "beam extracts next build id from pricing html" {
+    let html = r#"<html><script>{"buildId":"wO-r5CFK0dhwdKqp9WYeV","runtimeConfig":{}}</script></html>"#
+    assert beam_build_id(html) == .Some("wO-r5CFK0dhwdKqp9WYeV")
+    assert beam_build_id("<html></html>") is .None
+}

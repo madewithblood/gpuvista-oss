@@ -1,0 +1,85 @@
+/// Geodd public GPU pricing feed (no key).
+/// GET https://api.geodd.io/gpu-pricing
+/// price_cents_per_hour is the whole-instance hourly price; divide by
+/// gpu_<N>x_ count to get the per-GPU hourly rate.
+namespace gpuvista.adapters
+
+pub const GEODD_URL: str = "https://api.geodd.io/gpu-pricing"
+
+priv fn geodd_count(raw: str) -> u64 {
+    if !raw.starts_with("gpu_") { return 1 }
+    let rest = raw[4..raw.len()]
+    let x = rest.find("x") catch { _ => return 1 }
+    if x == 0 { return 1 }
+    let n = std.num.parse_u64(rest[0..x]) catch { _ => return 1 }
+    if n < 1 { 1 } else { n }
+}
+
+priv fn geodd_billing(raw: str) -> gpuvista.domain.Billing {
+    let v = std.text.lower(raw)
+    if v.eq("spot") { .Spot }
+    else if v.eq("reserved") || v.eq("reservation") { .Reserved }
+    else if v.eq("custom") { .Custom }
+    else { .OnDemand }
+}
+
+priv fn geodd_offer(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !item.is_object() { return }
+    let raw_gpu = json_text(item, "gpu") ?? ""
+    if raw_gpu.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(raw_gpu) else { return }
+    let .Some(cents) = num_field(item, "price_cents_per_hour") else { return }
+    if !(cents > 0.0) { return }
+    let count = geodd_count(raw_gpu)
+    let total_usd = cents / 100.0
+    let per = total_usd / count.to_f64()
+    let .Some(per_clean) = clean_price(.Some(per)) else { return }
+    let billing = geodd_billing(json_text(item, "billing") ?? "")
+    let part = slug_part(raw_gpu)
+    let sku = if part.len() > 0 { "geodd:${part}:${billing.as_db()}" } else { "geodd:row-${idx}" }
+    if seen.contains(sku.clone()) { return }
+    seen.insert(sku.clone())
+
+    let mem = vram_for_key(.Some(key.clone()))
+    let config = "${count}x ${raw_gpu}"
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = count
+    o.per_gpu_usd_h = .Some(per_clean)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(total_usd))
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, count)
+    o.billing = billing
+    o.available_bool = .None
+    o.availability_known = false
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.offer_url = .Some("https://geodd.io/pricing")
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn geodd_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    match raw.get_view("data") {
+        .Some(rows) => {
+            if rows.is_array() {
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(item) {
+                        geodd_offer(item, ctx, i, mut offers, mut seen)
+                    }
+                }
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn geodd_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let raw = get_json(GEODD_URL, [])?
+    geodd_parse(raw, ctx)
+}

@@ -1,0 +1,42 @@
+namespace gpuvista.adapters
+
+test "ecohash parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"availability":[{"gpu_type":"H100 SXM","display_name":"H100 80GB SXM","price_per_gpu_hour_usd":2.79,"gpu_count":8,"stock_status":"in_stock","sku":"H100-8","vram_gb_per_gpu":80,"vcpu":96,"ram_gb":640,"country_code":"US","datacenter_location":"us-east-1"},{"gpu_type":"NVIDIA L4","price_per_gpu_hour_usd":"0.45","gpu_count":"2","stock_status":"sold out","country_code":"","datacenter_location":""},{"gpu_type":"RTX 4090","price_per_gpu_hour_usd":0.39,"gpu_count":1,"stock_status":"limited"},{"gpu_type":"Mystery Card","price_per_gpu_hour_usd":1.0}]}"#)?
+    let ctx = FetchCtx.new("EcoHash", "ecohash", "", "")
+    let offers = ecohash_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "ecohash-H100-8"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].gpu_count == 8
+    let .Some(per0) = offers[0].per_gpu_usd_h else { return }
+    assert per0 == 2.79
+    let .Some(tot0) = offers[0].total_usd_h else { return }
+    assert tot0 == 22.32
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 80.0
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 640.0
+    let .Some(cpu0) = offers[0].vcpus else { return }
+    assert cpu0 == 96
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].datacenter_code == .Some("us-east-1")
+    assert offers[0].source == "api:ecohash"
+
+    assert offers[1].config_label == "2x l4-24gb (EcoHash)"
+    assert offers[1].gpu_count == 2
+    let .Some(per1) = offers[1].per_gpu_usd_h else { return }
+    assert per1 == 0.45
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].availability_known
+    assert offers[1].stock_label == .Some("out_of_stock")
+    assert offers[1].country_code == .Some("US")
+    assert offers[1].datacenter_code is .None
+
+    assert offers[2].gpu_model_key == .Some("rtx-4090-24gb")
+    assert offers[2].available_bool is .None
+    assert !offers[2].availability_known
+    assert offers[2].stock_label is .None
+    assert offers[0].raw_json.len() > 10
+}

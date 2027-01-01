@@ -1,0 +1,35 @@
+namespace gpuvista.adapters
+
+test "nosana parses markets with metadata counts and no invented price" {
+    let raw = std.json.Value.parse(r#"{"markets":[{"slug":"nvidia-h100-6x-node","name":"NVIDIA H100 6x","type":"market","metadata":[{"key":"gpu","value":"6"},{"key":"vram","value":"480 GB"}],"usd_reward_per_hour":12.5},{"slug":"nvidia-rtx-4090-2x","name":"NVIDIA RTX 4090","type":"","metadata":[{"key":"vram","value":"48"}],"usd_reward_per_hour":2.1}]}"#)?
+    let ctx = FetchCtx.new("Nosana", "nosana", "", "")
+    let offers = nosana_parse(raw, ctx)
+    assert offers.len() == 2
+
+    assert offers[0].sku == "nosana-nvidia-h100-6x-node"
+    assert offers[0].config_label == "NVIDIA H100 6x"
+    assert offers[0].gpu_count == 6
+    assert offers[0].per_gpu_usd_h == .None
+    assert offers[0].total_usd_h == .None
+    assert offers[0].currency == "USD"
+    let .Some(k0) = offers[0].gpu_model_key else { return }
+    assert k0 == "h100-80gb"
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    assert mem0 == 80.0
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert vram0 == 480.0
+    assert offers[0].stock_label == .Some("market")
+    assert offers[0].availability_known == false
+    assert offers[0].source == "api:nosana"
+
+    assert offers[1].sku == "nosana-nvidia-rtx-4090-2x"
+    assert offers[1].gpu_count == 2
+    let .Some(k1) = offers[1].gpu_model_key else { return }
+    assert k1 == "rtx-4090-24gb"
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    assert mem1 == 24.0
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    assert vram1 == 48.0
+    assert offers[1].stock_label == .None
+    assert offers[0].raw_json.len() > 10
+}

@@ -1,0 +1,33 @@
+namespace gpuvista.adapters
+
+test "utho parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"plans":[{"id":77,"slug":"GPU","price":"14.40","cpu":"4","ram":8192,"disk":100,"bandwidth":1,"is_available":"YES"},{"id":78,"slug":"gpu","price":720,"cpu":8,"ram":"16384","disk":"200","bandwidth":"2","is_available":true},{"id":79,"slug":"vps","price":5},{"id":80,"slug":"gpu","price":0,"is_available":"NO"}]}"#)?
+    let ctx = FetchCtx.new("Utho", "utho", "", "")
+    let offers = utho_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "utho-77"
+    assert offers[0].gpu_model_key == .None
+    assert offers[0].config_label == "Utho GPU plan 77 (4 vCPU / 8 GB RAM)"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 0.02
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 0.02
+    assert offers[0].vcpus == .Some(4u64)
+    let .Some(r0) = offers[0].ram_gb else { return }
+    assert r0 == 8.0
+    let .Some(s0) = offers[0].storage_gb else { return }
+    assert s0 == 100.0
+    let .Some(n0) = offers[0].network_bandwidth_gbps else { return }
+    assert n0 == 1.0
+    let .Some(av0) = offers[0].available_bool else { return }
+    assert av0
+    assert offers[0].availability_known
+    assert offers[0].source == "api:utho"
+    assert offers[1].sku == "utho-78"
+    assert offers[1].config_label == "Utho GPU plan 78 (8 vCPU / 16 GB RAM)"
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 1.0
+    let .Some(av1) = offers[1].available_bool else { return }
+    assert av1
+    assert offers[0].raw_json.len() > 10
+}

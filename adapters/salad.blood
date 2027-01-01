@@ -1,0 +1,273 @@
+/// Salad GPU classes catalogue.
+namespace gpuvista.adapters
+
+pub const SALAD_BASE: str = "https://api.salad.com/api/public/organizations"
+
+priv fn salad_value_f64(v: std.json.Value) -> Option<f64> {
+    let parsed: Option<f64> = match v {
+        .Number { value } => try { .Some(std.json.decode<f64>(value.text)?) } catch { _ => Option<f64>.None },
+        .Str { value } => {
+            let t = std.text.trim(value)
+            if t.len() == 0 {
+                Option<f64>.None
+            } else {
+                try { .Some(std.num.parse_f64(t)?) } catch { _ => Option<f64>.None }
+            }
+        }
+        _ => Option<f64>.None,
+    }
+    match parsed {
+        .Some(n) => finite(n),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn salad_value_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => if value.len() > 0 { .Some(value.clone()) } else { Option<str>.None },
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        _ => Option<str>.None,
+    }
+}
+
+priv fn salad_value_truthy(v: std.json.Value) -> bool {
+    if v.is_null() {
+        return false
+    }
+    if v.as_bool() is .Some(b) {
+        return b
+    }
+    if v.as_str() is .Some(s) {
+        return s.len() > 0
+    }
+    if v.is_number() {
+        if salad_value_f64(v) is .Some(n) {
+            return n != 0.0
+        }
+        return true
+    }
+    if v.is_array() || v.is_object() {
+        return v.len() > 0
+    }
+    false
+}
+
+priv fn salad_first_text(v: std.json.Value, keys: [str]) -> Option<str> {
+    for key in keys {
+        if v.get_view(key) is .Some(x) {
+            if salad_value_truthy(x) {
+                if salad_value_text(x) is .Some(s) {
+                    if s.len() > 0 {
+                        return .Some(s)
+                    }
+                }
+            }
+        }
+    }
+    Option<str>.None
+}
+
+priv fn salad_first_f64(v: std.json.Value, keys: [str]) -> Option<f64> {
+    for key in keys {
+        if v.get_view(key) is .Some(x) {
+            if salad_value_truthy(x) {
+                return salad_value_f64(x)
+            }
+        }
+    }
+    Option<f64>.None
+}
+
+priv fn salad_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => salad_value_f64(x),
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn salad_truthy(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => salad_value_truthy(x),
+        .None => false,
+    }
+}
+
+priv fn salad_opt_u64(x: Option<f64>) -> Option<u64> {
+    match x {
+        .Some(f) => if f >= 0.0 { .Some(f.to_u64()) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+priv fn salad_gpu_count(v: std.json.Value, key: str) -> u64 {
+    match salad_f64(v, key) {
+        .Some(f) => {
+            let n = f.to_i64()
+            if n >= 1 { n.to_u64() } else { 1 }
+        }
+        .None => 1,
+    }
+}
+
+priv fn salad_bounded_rate(value: Option<f64>, gpus: u64) -> Option<f64> {
+    let .Some(v) = value else { return Option<f64>.None }
+    if gpus < 1 {
+        return Option<f64>.None
+    }
+    let raw = v / gpus.to_f64()
+    if raw > 0.0 && raw <= 1000.0 {
+        .Some(gpuvista.domain.round_usd(raw))
+    } else {
+        Option<f64>.None
+    }
+}
+
+priv fn salad_total_usd(per: Option<f64>, gpus: u64) -> Option<f64> {
+    let .Some(p) = per else { return Option<f64>.None }
+    .Some(gpuvista.domain.round_usd(p * gpus.to_f64()))
+}
+
+priv fn salad_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    let .Some(k) = key else { return Option<f64>.None }
+    let dash = std.text.rfind(k, "-") catch { _ => return Option<f64>.None }
+    if dash + 1 >= k.len() {
+        return Option<f64>.None
+    }
+    let tail = k[dash + 1 .. k.len()]
+    if !std.text.ends_with(tail, "gb") {
+        return Option<f64>.None
+    }
+    let num_txt = tail[0 .. tail.len() - 2]
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(num_txt)?) } catch { _ => Option<f64>.None }
+    let .Some(per_gpu) = parsed else { return Option<f64>.None }
+    if per_gpu > 0.0 {
+        .Some(per_gpu * count.to_f64())
+    } else {
+        Option<f64>.None
+    }
+}
+
+priv fn salad_pick_price(item: std.json.Value) -> (Option<f64>, str) {
+    let .Some(prices) = item.get_view("prices") else { return (Option<f64>.None, "") }
+    if !prices.is_array() {
+        return (Option<f64>.None, "")
+    }
+    let high_idx: Option<u64> = .None
+    let low_idx: Option<u64> = .None
+    let first_idx: Option<u64> = .None
+    for i in 0..prices.len() {
+        if prices.at_view(i) is .Some(entry) {
+            if entry.is_object() {
+                if first_idx.is_none() {
+                    first_idx = .Some(i)
+                }
+                let pr = std.text.lower(json_text(entry, "priority") ?? "")
+                if pr.eq("high") && high_idx.is_none() {
+                    high_idx = .Some(i)
+                }
+                if pr.eq("low") && low_idx.is_none() {
+                    low_idx = .Some(i)
+                }
+            }
+        }
+    }
+    let chosen_idx: Option<u64> = if high_idx.is_some() {
+        high_idx
+    } else if low_idx.is_some() {
+        low_idx
+    } else {
+        first_idx
+    }
+    let .Some(ci) = chosen_idx else { return (Option<f64>.None, "") }
+    let .Some(chosen) = prices.at_view(ci) else { return (Option<f64>.None, "") }
+    let local = salad_f64(chosen, "price")
+    let priority = std.text.lower(json_text(chosen, "priority") ?? "")
+    (local, priority)
+}
+
+priv fn salad_parse_items(items: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    for idx in 0..items.len() {
+        let .Some(item) = items.at_view(idx) else { continue }
+        if !item.is_object() {
+            continue
+        }
+        let name = salad_first_text(item, ["name", "id"]) ?? ""
+        let gkey = gpuvista.domain.gpu_key_for(name)
+        let gpu_count = salad_gpu_count(item, "gpu_count")
+        let chosen = salad_pick_price(item)
+        let local = chosen.0
+        let priority = chosen.1
+        let per_gpu = salad_bounded_rate(local, gpu_count)
+        let total_usd = salad_total_usd(per_gpu, gpu_count)
+        let sku_id = salad_first_text(item, ["id"])
+        let sku = match sku_id {
+            .Some(s) => s,
+            .None => if name.len() > 0 { name.clone() } else { "row-${idx}" },
+        }
+
+        let mem_gpu = salad_vram_for(gkey, 1)
+        let total_vram = salad_vram_for(gkey, gpu_count)
+        let vcpus = salad_opt_u64(salad_first_f64(item, ["max_vcpu", "min_vcpu"]))
+        let ram_gb = salad_first_f64(item, ["max_ram", "min_ram"])
+        let storage_gb = salad_first_f64(item, ["max_storage", "min_storage"])
+        let stock_label: Option<str> = if salad_truthy(item, "is_high_demand") {
+            .Some("high demand")
+        } else {
+            Option<str>.None
+        }
+        let billing: gpuvista.domain.Billing = if priority.eq("low") { .Spot } else { .OnDemand }
+
+        let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, name)
+        o.gpu_model_key = gkey
+        o.gpu_count = gpu_count
+        o.per_gpu_usd_h = per_gpu
+        o.total_usd_h = total_usd
+        o.vcpus = vcpus
+        o.ram_gb = ram_gb
+        o.storage_gb = storage_gb
+        o.memory_per_gpu_gb = mem_gpu
+        o.total_vram_gb = total_vram
+        o.stock_label = stock_label
+        o.billing = billing
+        o.source = "api:${ctx.slug}"
+        set_raw(mut o, item)
+        offers.push(move o)
+    }
+    offers
+}
+
+priv fn salad_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    if raw.is_array() {
+        return salad_parse_items(raw, ctx)
+    }
+    if raw.is_object() {
+        for key in ["items", "data", "gpu_classes"] {
+            if raw.get_view(key) is .Some(x) {
+                if x.is_array() {
+                    return salad_parse_items(x, ctx)
+                }
+            }
+        }
+    }
+    let empty: Vec<gpuvista.domain.Offer> = []
+    empty
+}
+
+pub fn salad_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    if ctx.api_key.len() == 0 {
+        fail .MissingKey { env: "SALAD_API_KEY" }
+    }
+    if ctx.extra_key.len() == 0 {
+        fail .MissingKey { env: "SALAD_ORG" }
+    }
+    let org = ctx.extra_key.clone()
+    let org_enc = ""
+    std.url.encode_component(mut org_enc, org)
+    let url = "${SALAD_BASE}/${org_enc}/gpu-classes"
+    let key_header = ctx.api_key.clone()
+    let headers: [(str, str)] = [("Salad-Api-Key", key_header)]
+    let raw = get_json(url, headers)?
+    salad_parse(raw, ctx)
+}

@@ -1,0 +1,39 @@
+namespace gpuvista.adapters
+
+test "runcrate parses rates, availability and regions" {
+    let raw = std.json.Value.parse(r#"{"gpus":[{"gpu_type":"H100_SXM","name":"NVIDIA H100 SXM","vram":80,"min_price_hr":"1.85","avg_price_hr":"2.10","max_price_hr":"2.50","available_options":12,"regions":["us-east-1"]},{"gpu_type":"A100-80G","name":"A100 80GB","min_price_hr":null,"avg_price_hr":"1.1","available_options":0,"regions":[{"city":"Frankfurt","country":"DE"}]},{"name":"RTX 4090","max_price_hr":0.55,"regions":"EU West"}]}"#)?
+    let ctx = FetchCtx.new("Runcrate", "runcrate", "", "")
+    let offers = runcrate_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "runcrate-H100_SXM"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 > 1.849 && p0 < 1.851
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].available_bool == .Some(true)
+    assert offers[0].availability_known
+    assert offers[0].capacity_available == .Some(12)
+    assert offers[0].stock_label == .Some("in stock")
+    assert offers[0].region_label == .Some("us-east-1")
+    let .Some(v0) = offers[0].memory_per_gpu_gb else { return }
+    assert v0 == 80.0
+    assert offers[1].sku == "runcrate-A100-80G"
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 > 1.099 && p1 < 1.101
+    assert offers[1].available_bool == .Some(false)
+    assert offers[1].availability_known
+    assert offers[1].capacity_available == .Some(0)
+    assert offers[1].stock_label == .Some("sold out (last 30 days)")
+    assert offers[1].region_label == .Some("Frankfurt")
+    let .Some(v1) = offers[1].memory_per_gpu_gb else { return }
+    assert v1 == 80.0
+    assert offers[2].sku == "runcrate-rtx-4090"
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 > 0.549 && p2 < 0.551
+    assert offers[2].availability_known == false
+    assert offers[2].available_bool is .None
+    assert offers[2].region_label == .Some("EU West")
+    let .Some(v2) = offers[2].memory_per_gpu_gb else { return }
+    assert v2 == 24.0
+    assert offers[0].source == "api:runcrate"
+    assert offers[0].raw_json.len() > 20
+}

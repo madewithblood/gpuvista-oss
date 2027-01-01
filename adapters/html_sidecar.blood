@@ -1,0 +1,177 @@
+/// Tier E static HTML/SSR providers fetched through the internal blood-browser sidecar.
+/// The scheduler POSTs {url, script, timeout_ms} to /v1/evaluate; the JS evaluator
+/// returns normalized per-GPU USD/hour rows which we map to canonical offers.
+namespace gpuvista.adapters
+
+pub const BLOOD_BROWSER_DEFAULT_URL: str = "http://blood-browser:9222"
+pub const BLOOD_BROWSER_EVAL_TIMEOUT_MS: u64 = 45_000
+
+priv fn html_billing(kind: str) -> gpuvista.domain.Billing {
+    if kind.eq("spot") { .Spot }
+    else if kind.eq("reserved") { .Reserved }
+    else if kind.eq("custom") { .Custom }
+    else { .OnDemand }
+}
+
+priv fn html_sidecar_body(url: str, script: str) -> str {
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("url", std.json.Value.Str { value: url.clone() })
+    ob.push("script", std.json.Value.Str { value: script.clone() })
+    ob.push("timeout_ms", std.json.Value.from_u64(BLOOD_BROWSER_EVAL_TIMEOUT_MS))
+    std.json.encode(ob.finish())
+}
+
+priv fn html_sidecar_post(url: str, token: str, body: str, slot: str) -> std.json.Value needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AdapterError } {
+    // Blood's http.Client blocks plain http:// by default; the sidecar is an
+    // internal-only HTTP service, so use system curl with secrets in a header file.
+    let dir = std.sys.temp_dir()
+    let key = slug_part(slot)
+    let tag = if key.len() > 0 { key } else { "provider" }
+    let hdr_path = "${dir}/gpuvista-bb-${tag}.hdr"
+    let body_path = "${dir}/gpuvista-bb-${tag}.body"
+    let hdr_lines = "Authorization: Bearer ${token}\nContent-Type: application/json\nAccept: application/json\nUser-Agent: GPUVista/1.0 (+https://gpuvista.com)\n"
+    let hb: [u8] = hdr_lines
+    std.sys.Fs.write_atomic(hdr_path, hb) catch {
+        _ => fail .Http { message: "blood-browser header file write failed" },
+    }
+    let bb: [u8] = body
+    std.sys.Fs.write_atomic(body_path, bb) catch {
+        _ => fail .Http { message: "blood-browser body file write failed" },
+    }
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "55")
+    std.sys.arg(mut cmd, "--connect-timeout")
+    std.sys.arg(mut cmd, "5")
+    std.sys.arg(mut cmd, "--max-filesize")
+    std.sys.arg(mut cmd, "20000000")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "@${hdr_path}")
+    std.sys.arg(mut cmd, "--data-binary")
+    std.sys.arg(mut cmd, "@${body_path}")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "\n%{http_code}")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, url)
+    let out = std.sys.Process.run_status(cmd) catch {
+        _ => fail .Http { message: "blood-browser curl spawn failed" },
+    }
+    let ok = match out.status { .Code { code } => code == 0u8, _ => false }
+    if !ok { fail .Http { message: "blood-browser curl failed" } }
+    let raw = out.stdout.clone()
+    let nl: i64 = -1
+    for i in 0..raw.len() {
+        if raw.byte(i) == 10 { nl = i.to_i64() }
+    }
+    if nl < 0 { fail .Http { message: "blood-browser status missing" } }
+    let pos = nl.to_u64()
+    let status_text = std.text.trim(raw[pos + 1..raw.len()])
+    let status = std.num.parse_u64(status_text) catch { _ => fail .Http { message: "blood-browser status invalid" } }
+    let payload = raw[0..pos].clone()
+    if status < 200u64 || status >= 300u64 {
+        fail .Status { status, retry_after: .None }
+    }
+    let v = std.json.Value.parse(payload) catch {
+        _ => fail .Parse { message: "blood-browser returned invalid JSON" },
+    }
+    v
+}
+
+priv fn html_sidecar_offer(row: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !row.is_object() { return }
+    let gpu_name = json_text(row, "gpu") ?? ""
+    if gpu_name.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(gpu_name) else { return }
+    let .Some(per_raw) = json_f64(row, "per_gpu_usd_h") else { return }
+    let .Some(per) = clean_price(.Some(per_raw)) else { return }
+
+    let count_raw = match json_u64(row, "gpu_count") {
+        .Some(v) => v,
+        .None => 1,
+    }
+    let count = if count_raw >= 1 && count_raw <= 1024 { count_raw } else { 1 }
+    let sku_raw = json_text(row, "sku") ?? ""
+    let sku_part = if sku_raw.len() > 0 { sku_raw.clone() } else { "row-${idx}" }
+    let sku = "${ctx.slug}:${sku_part}"
+    let label = json_text(row, "label") ?? gpu_name.clone()
+    let mem: Option<f64> = match json_f64(row, "memory_gb") {
+        .Some(m) => if m > 0.0 { Option<f64>.Some(m) } else { vram_for_key(Option<str>.Some(key.clone())) },
+        .None => vram_for_key(Option<str>.Some(key.clone())),
+    }
+    let avail = json_bool(row, "available")
+    let known_flag = json_bool(row, "availability_known") ?? false
+    let availability_known = match avail {
+        .Some(_) => true,
+        .None => known_flag,
+    }
+    let stock = json_text(row, "stock") ?? ""
+    let capacity = json_u64(row, "capacity")
+    let region_val = json_text(row, "region") ?? ""
+    let country = json_text(row, "country") ?? ""
+    let offer_url = json_text(row, "url") ?? ""
+    let billing = html_billing(json_text(row, "billing") ?? "on_demand")
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, label.clone())
+    o.gpu_model_key = .Some(key.clone())
+    o.gpu_count = count
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(per * count.to_f64()))
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.billing = billing
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, count)
+    o.available_bool = avail
+    o.availability_known = availability_known
+    if stock.len() > 0 { o.stock_label = .Some(stock.clone()) }
+    o.capacity_available = capacity
+    if region_val.len() > 0 { o.region_label = .Some(region_val.clone()) }
+    if country.len() > 0 { o.country_code = .Some(country.clone()) }
+    if offer_url.len() > 0 { o.offer_url = .Some(offer_url.clone()) }
+    o.source = "html:${ctx.slug}"
+    set_raw(mut o, row)
+    offers.push(move o)
+}
+
+pub fn html_sidecar_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let rows = match raw.get_view("data") {
+        .Some(d) => match d.get_view("offers") {
+            .Some(r) => r.to_owned(),
+            .None => return offers,
+        },
+        .None => return offers,
+    }
+    if !rows.is_array() { return offers }
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(row) {
+            html_sidecar_offer(row, ctx, i, mut offers)
+        }
+    }
+    offers
+}
+
+pub fn html_sidecar_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AdapterError } {
+    if ctx.api_key.len() == 0 {
+        fail .MissingKey { env: "BLOOD_BROWSER_TOKEN" }
+    }
+    let spec = match html_page_for(ctx.slug) {
+        .Some(s) => s,
+        .None => fail .UnknownProvider { slug: ctx.slug.clone() },
+    }
+    let raw_base = std.text.trim(ctx.extra_key)
+    let base = if raw_base.len() == 0 {
+        BLOOD_BROWSER_DEFAULT_URL
+    } else if raw_base.byte(raw_base.len() - 1) == 47u8 {
+        raw_base[0..raw_base.len() - 1].clone()
+    } else {
+        raw_base.clone()
+    }
+    let shared = html_shared_js()
+    let full = "(function(){\n${shared}\n${spec.script}\n})()"
+    let body = html_sidecar_body(spec.url, full)
+    let raw = html_sidecar_post("${base}/v1/evaluate", ctx.api_key, body, ctx.slug)?
+    html_sidecar_parse(raw, ctx)
+}

@@ -1,0 +1,1771 @@
+/// Server-rendered pages for GPUVista — "Signal Deck" fresh design.
+namespace gpuvista.api
+
+priv const SITE_CSS: str = r#"
+@font-face{font-family:"IBM Plex Sans";src:url("/static/fonts/IBMPlexSans-normal-400.woff2") format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/static/fonts/IBMPlexMono-normal-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/static/fonts/IBMPlexMono-normal-500.woff2") format("woff2");font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/static/fonts/IBMPlexMono-normal-600.woff2") format("woff2");font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:"Instrument Serif";src:url("/static/fonts/InstrumentSerif-normal-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Instrument Serif";src:url("/static/fonts/InstrumentSerif-italic-400.woff2") format("woff2");font-weight:400;font-style:italic;font-display:swap}
+:root{--paper:#F6F2E8;--surface:#FFFFFF;--ink:#14140F;--muted:#64665A;--rule:#D8D2C0;--rule-strong:#14140F;--signal:#D94A24;--cobalt:#2447C9;--lime:#DDF247;--gain:#0B6B4B;--loss:#B42318;--warn-bg:#FFF3D6;--warn-ink:#7A4B00;--radius:8px}
+*{box-sizing:border-box}
+html{color-scheme:light only;scroll-behavior:smooth}
+html,body{margin:0;padding:0;background:var(--paper);color:var(--ink);font-family:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+body{min-height:100vh;background-image:radial-gradient(rgba(20,20,15,.055) 1px,transparent 1px);background-size:24px 24px}
+a{color:inherit;text-decoration:none}
+a:hover{color:var(--signal)}
+.serif{font-family:"Instrument Serif",Georgia,serif;font-weight:400}
+.mono,.num{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+.wrap{max-width:1240px;margin:0 auto;padding:0 24px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.skip{position:absolute;left:-9999px;top:0;background:var(--ink);color:var(--paper);padding:10px 14px;z-index:50}
+.skip:focus{left:12px;top:12px}
+:focus-visible{outline:2px solid var(--cobalt);outline-offset:2px}
+header.top{position:sticky;top:0;z-index:30;background:rgba(246,242,232,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--ink)}
+.nav{display:flex;align-items:center;gap:22px;min-height:66px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:-.02em;font-size:19px;white-space:nowrap}
+.brand .mark{width:24px;height:24px;background:var(--signal);border:2px solid var(--ink);position:relative;border-radius:4px}
+.brand .mark:after{content:"";position:absolute;left:5px;top:5px;width:8px;height:8px;background:var(--paper);border-radius:1px}
+.navlinks{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.nav a.link{font-size:14px;font-weight:500;padding:7px 10px;border-radius:4px;color:var(--ink);border-bottom:2px solid transparent}
+.nav a.link:hover{background:var(--surface);color:var(--ink)}
+.nav a.link.on{border-bottom-color:var(--signal);color:var(--ink)}
+.nav .spacer{flex:1}
+.search-mini{display:flex;align-items:center;background:var(--surface);border:1px solid var(--rule);border-radius:4px;min-width:220px;flex:0 1 280px}
+.search-mini input{border:0;background:transparent;padding:8px 10px;font:inherit;font-size:13px;min-width:0;width:100%;color:var(--ink)}
+.search-mini input::placeholder{color:var(--muted)}
+.search-mini button{border:0;background:transparent;color:var(--ink);font-family:"IBM Plex Mono",monospace;padding:7px 10px;cursor:pointer;font-size:14px}
+.search-mini button:hover{color:var(--signal)}
+.pill{display:inline-flex;align-items:center;gap:5px;font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.05em;text-transform:uppercase;padding:3px 8px;border:1px solid var(--rule);border-radius:3px;color:var(--muted);background:var(--surface);white-space:nowrap}
+.pill.hot{color:var(--ink);background:var(--lime);border-color:var(--ink)}
+.pill.signal{color:var(--surface);background:var(--signal);border-color:var(--signal)}
+.pill.voltage{color:var(--surface);background:var(--cobalt);border-color:var(--cobalt)}
+main{padding:28px 0 72px}
+h1,h2,h3{margin:0;line-height:1.03;letter-spacing:-.03em}
+h1{font-family:"Instrument Serif",Georgia,serif;font-weight:400;font-size:clamp(42px,6.2vw,82px);letter-spacing:-.02em}
+h2{font-family:"Instrument Serif",Georgia,serif;font-weight:400;font-size:clamp(28px,3.4vw,42px);letter-spacing:-.01em}
+h3{font-family:"IBM Plex Sans",sans-serif;font-size:18px;font-weight:600;letter-spacing:-.01em}
+p{margin:.55em 0;color:var(--muted)}
+.lede{font-size:18px;max-width:680px;color:var(--ink)}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--signal);margin-bottom:12px}
+.hero{display:grid;grid-template-columns:1.15fr .85fr;gap:44px;align-items:stretch;padding:26px 0 18px}
+.hero-title em{font-style:italic;color:var(--signal)}
+.hero p.lede{margin-top:16px}
+.hero-paper{position:relative;padding-right:8px}
+.search-big{display:flex;gap:8px;margin-top:22px;max-width:560px;flex-wrap:wrap}
+.search-big input{flex:1 1 260px;min-width:0;background:var(--surface);border:2px solid var(--ink);border-radius:4px;padding:12px 14px;font:inherit;font-size:15px;color:var(--ink)}
+.search-big .btn{padding:12px 18px}
+.quick-chips{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0}
+.chip{display:inline-flex;align-items:center;gap:6px;font-family:"IBM Plex Mono",monospace;font-size:12px;padding:6px 10px;border:1px solid var(--rule);border-radius:3px;background:var(--surface);color:var(--ink)}
+.chip:hover{border-color:var(--ink);color:var(--ink);background:var(--lime)}
+.chip.on{border-color:var(--ink);background:var(--lime);color:var(--ink)}
+.hero-panel{background:var(--surface);border:1px solid var(--ink);border-radius:var(--radius);padding:20px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:4px 4px 0 rgba(20,20,15,.08)}
+.panel{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:20px}
+.panel.ink{border-color:var(--ink)}
+.index-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.index-title{font-family:"Instrument Serif",Georgia,serif;font-size:28px;line-height:1.05}
+.index-big{font-family:"IBM Plex Mono",monospace;font-size:44px;font-weight:600;letter-spacing:-.05em;line-height:1;margin-top:8px}
+.index-sub{font-size:12px;color:var(--muted);margin-top:4px}
+.index-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+.index-cell{border-top:1px solid var(--rule);padding-top:8px}
+.index-cell .k{font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.index-cell .v{font-family:"IBM Plex Mono",monospace;font-size:18px;font-weight:600;margin-top:2px}
+.hero-chart{width:100%;height:110px;margin-top:14px;display:block;overflow:visible}
+.chart-line{stroke:var(--signal);stroke-width:2.5;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:650;stroke-dashoffset:650;animation:draw 1.4s ease-out forwards}
+.chart-line2{stroke:var(--cobalt);stroke-width:1.5;fill:none;stroke-dasharray:4 5;opacity:.65}
+.chart-dot{fill:var(--signal)}
+@keyframes draw{to{stroke-dashoffset:0}}
+.ticker{border-top:1px solid var(--ink);border-bottom:1px solid var(--rule);background:var(--surface);overflow:hidden;margin:20px 0 10px}
+.ticker-track{display:flex;gap:0;white-space:nowrap;width:max-content;font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--ink);animation:tick 48s linear infinite}
+.ticker:hover .ticker-track{animation-play-state:paused}
+.ticker-item{display:inline-flex;gap:8px;align-items:baseline;padding:9px 18px;border-right:1px solid var(--rule)}
+.ticker-item b{font-weight:600;color:var(--ink)}
+.ticker-item .tag{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+@keyframes tick{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
+.section{margin-top:46px}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:14px;flex-wrap:wrap}
+.section-head p{margin:4px 0 0}
+.section-head a.more{font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--signal);white-space:nowrap}
+.grid{display:grid;gap:14px}
+.grid.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.card{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:16px;transition:border-color .16s,transform .16s,box-shadow .16s;display:block;color:var(--ink)}
+.card:hover{border-color:var(--ink);transform:translateY(-2px);box-shadow:3px 3px 0 rgba(20,20,15,.1);color:var(--ink)}
+.card .name{font-weight:600;letter-spacing:-.01em;font-size:16px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.card .sub{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-top:4px}
+.card .price{font-family:"IBM Plex Mono",monospace;font-size:25px;font-weight:600;margin-top:12px;letter-spacing:-.04em}
+.card .price small{font-size:11px;color:var(--muted);font-weight:400}
+.card .meta{font-size:12px;color:var(--muted);margin-top:6px}
+.marker{background:linear-gradient(transparent 45%,var(--lime) 45%,var(--lime) 92%,transparent 92%);padding:0 2px}
+table.data,.ledger{width:100%;border-collapse:collapse;font-size:14px}
+table.data th,.ledger th{font-family:"IBM Plex Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);text-align:left;padding:10px 10px;border-top:2px solid var(--ink);border-bottom:1px solid var(--ink);white-space:nowrap}
+table.data td,.ledger td{padding:11px 10px;border-bottom:1px solid var(--rule);vertical-align:middle}
+table.data tr:hover td,.ledger tr:hover td{background:rgba(221,242,71,.18)}
+.num{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
+.price-cell{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:15px;white-space:nowrap}
+.stamp{font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.03em;color:var(--muted);white-space:nowrap}
+.gain{color:var(--gain)}
+.loss{color:var(--loss)}
+.empty-state{border:1px dashed var(--rule);background:var(--surface);border-radius:var(--radius);padding:18px 20px;color:var(--muted)}
+.method-band{display:grid;grid-template-columns:repeat(3,1fr);gap:0;border-top:2px solid var(--ink);border-bottom:1px solid var(--ink);background:var(--surface)}
+.method-band .m{padding:18px 20px;border-right:1px solid var(--rule)}
+.method-band .m:last-child{border-right:0}
+.method-band .n{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--signal);letter-spacing:.08em}
+.method-band h3{margin:6px 0 4px}
+.provider-card{display:flex;gap:12px;align-items:flex-start}
+.monogram{width:40px;height:40px;border:1px solid var(--ink);border-radius:6px;background:var(--paper);display:flex;align-items:center;justify-content:center;font-family:"Instrument Serif",Georgia,serif;font-size:22px;flex:none}
+.faq details{border-top:1px solid var(--rule);padding:13px 0}
+.faq details:last-child{border-bottom:1px solid var(--rule)}
+.faq summary{cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;gap:12px}
+.faq summary:after{content:"+";font-family:"IBM Plex Mono",monospace;color:var(--signal)}
+.faq details[open] summary:after{content:"−"}
+.faq details p{margin:8px 0 0;font-size:14px}
+.stats{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}
+.stat{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:13px 16px;min-width:140px}
+.stat .k{font-family:"IBM Plex Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+.stat .v{font-family:"IBM Plex Mono",monospace;font-size:26px;font-weight:600;margin-top:2px;letter-spacing:-.03em}
+.panel .eyebrow{color:var(--signal)}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:9px 20px;margin-top:14px}
+.kv div{display:flex;justify-content:space-between;border-bottom:1px dashed var(--rule);padding:6px 0;font-size:14px}
+.kv span:first-child{color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+form.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:18px 0}
+label.f{display:flex;flex-direction:column;gap:6px;font-family:"IBM Plex Mono",monospace;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+select,input{background:var(--surface);border:1px solid var(--rule);color:var(--ink);border-radius:4px;padding:10px 12px;font:inherit;min-width:170px}
+select:focus,input:focus{border-color:var(--ink)}
+button.btn,.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--ink);color:var(--paper);border:1px solid var(--ink);border-radius:4px;padding:10px 16px;font-weight:600;font-family:"IBM Plex Mono",monospace;font-size:12px;text-transform:uppercase;letter-spacing:.05em;cursor:pointer}
+button.btn:hover,.btn:hover{background:var(--signal);border-color:var(--signal);color:var(--surface)}
+.btn-ghost{background:transparent;color:var(--ink);border:1px solid var(--rule);border-radius:4px;padding:9px 13px;font-family:"IBM Plex Mono",monospace;font-size:12px;cursor:pointer}
+.btn-ghost:hover{border-color:var(--ink);color:var(--ink)}
+footer.foot{border-top:1px solid var(--ink);background:var(--surface);padding:30px 0 22px;color:var(--muted);font-size:13px;margin-top:60px}
+footer.foot .row{display:flex;gap:26px;justify-content:space-between;flex-wrap:wrap}
+footer.foot .cols{display:flex;gap:44px;flex-wrap:wrap}
+footer.foot h3{font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink);margin-bottom:8px}
+footer.foot a{display:block;padding:2px 0}
+footer.foot a:hover{color:var(--signal)}
+footer.foot .disclosure{border-top:1px solid var(--rule);margin-top:22px;padding-top:14px;font-size:12px;line-height:1.6}
+.method-page{max-width:860px}
+.method-page h2{margin-top:34px;border-top:2px solid var(--ink);padding-top:16px}
+.method-page h3{margin-top:22px}
+.method-page p,.method-page li{font-size:15px;color:var(--ink)}
+.method-page ul{padding-left:20px}
+.method-toc{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 8px}
+.article-number{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--signal);letter-spacing:.08em}
+.mt{margin-top:18px}.mb{margin-bottom:18px}
+.bar{height:5px;background:var(--signal);margin-top:10px;width:40%}
+
+.filter-bar{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:14px 16px;margin:14px 0}
+.filter-bar .frow{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end}
+.filter-bar label.f{font-size:10px;gap:4px}
+.filter-bar input,.filter-bar select{min-width:130px;padding:8px 9px;font-size:13px;background:var(--paper)}
+.filter-bar label.f.check{flex-direction:row;align-items:center;gap:6px;font-size:11px;padding-bottom:9px;text-transform:none;letter-spacing:0}
+.filter-bar label.f.check input{min-width:0;width:16px;height:16px;padding:0;accent-color:var(--signal)}
+.factions{display:flex;gap:6px;align-items:center}
+.active-filters{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.active-filters:empty{display:none}
+.result-meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0 8px}
+.pager{display:flex;align-items:center;gap:12px;justify-content:center;margin:22px 0 6px;flex-wrap:wrap}
+.crumbs{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--muted);margin-bottom:14px}
+.crumbs a{text-decoration:underline;text-underline-offset:3px}
+.detail-head{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap}
+.detail-stamp{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:12px 14px;min-width:190px}
+.price-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:22px 0 8px}
+.price-card{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:16px 18px;display:flex;flex-direction:column;gap:4px}
+.price-card.best{border:2px solid var(--ink);background:linear-gradient(180deg,var(--lime) 0,var(--lime) 6px,var(--surface) 6px)}
+.price-card .k{font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.1em;color:var(--muted)}
+.price-card .v{font-family:"IBM Plex Mono",monospace;font-size:34px;font-weight:600;letter-spacing:-.05em;line-height:1.05}
+.price-card .sub{font-size:12px;color:var(--muted)}
+.price-card .stamp{margin-top:2px}
+.chart-wrap{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:16px}
+.chart-legend{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--muted);margin-bottom:8px}
+.swatch{display:inline-block;width:16px;height:3px;margin-right:5px;vertical-align:middle}
+.swatch.cobalt{background:var(--cobalt)}.swatch.signal{background:var(--signal)}
+.price-chart{width:100%;height:auto;display:block}
+.history-table{margin-top:12px}
+.history-table summary{cursor:pointer;font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--signal);padding:6px 0}
+.history-table[open] summary{margin-bottom:8px}
+@media(max-width:960px){.price-cards{grid-template-columns:1fr}}
+
+.calc-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 4px}
+.share-input{width:100%;min-width:0;font-family:"IBM Plex Mono",monospace;font-size:11px;background:var(--paper);border:1px solid var(--rule);border-radius:4px;padding:8px 10px;color:var(--ink)}
+.compare-bars{display:grid;gap:10px;background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:18px 20px}.compare-bar-row{display:grid;grid-template-columns:minmax(110px,1.1fr) 2fr auto;gap:12px;align-items:center;font-size:13px}.compare-bar-label{font-weight:600}.compare-bar-track{height:16px;background:var(--paper);border:1px solid var(--rule);border-radius:3px;overflow:hidden}.compare-bar-fill{display:block;height:100%;background:var(--signal);min-width:2px}.compare-bar-val{font-weight:600}.compare-tray{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--ink);border-radius:var(--radius);padding:10px 14px;margin:16px 0;position:sticky;top:72px;z-index:15;box-shadow:3px 3px 0 rgba(20,20,15,.08)}
+.compare-tray .spacer{flex:1;min-width:12px}
+.compare-tray .share-input{max-width:300px;flex:0 1 280px}
+.compare-table th:first-child,.compare-table td:first-child{font-family:"IBM Plex Mono",monospace;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);width:180px}
+@media(max-width:960px){.compare-bars{display:grid;gap:10px;background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:18px 20px}.compare-bar-row{display:grid;grid-template-columns:minmax(110px,1.1fr) 2fr auto;gap:12px;align-items:center;font-size:13px}.compare-bar-label{font-weight:600}.compare-bar-track{height:16px;background:var(--paper);border:1px solid var(--rule);border-radius:3px;overflow:hidden}.compare-bar-fill{display:block;height:100%;background:var(--signal);min-width:2px}.compare-bar-val{font-weight:600}.compare-tray{position:static}.compare-tray .share-input{max-width:none;flex:1 1 100%}}
+@media(max-width:960px){.hero{grid-template-columns:1fr;gap:24px}.method-band{grid-template-columns:1fr}.method-band .m{border-right:0;border-bottom:1px solid var(--rule)}.method-band .m:last-child{border-bottom:0}.grid.g4{grid-template-columns:repeat(2,1fr)}.grid.g3{grid-template-columns:1fr 1fr}.search-mini{order:3;flex:1 1 100%}}
+@media(max-width:640px){.wrap{padding:0 16px}.grid.g4,.grid.g3,.grid.g2{grid-template-columns:1fr}.nav{gap:10px}.navlinks{width:100%;order:2;overflow:auto;flex-wrap:nowrap;padding-bottom:2px}.search-mini{order:3}.hero{padding-top:12px}.index-big{font-size:36px}.hide-sm{display:none}.ledger thead{display:none}.ledger tr{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;padding:12px 0;border-bottom:1px solid var(--rule)}.ledger td{border:0;padding:2px 0}.ledger td:first-child{grid-column:1 / -1;font-weight:600}.table-scroll{overflow-x:auto}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.ticker-track{animation:none;width:auto;flex-wrap:wrap;white-space:normal}.chart-line{animation:none;stroke-dashoffset:0}.card{transition:none}}
+@media print{header.top,.ticker,footer.foot,.skip{display:none}body{background:#fff}}
+"#;
+
+pub fn esc(s: str) -> str {
+    let a = std.text.replace(s, "&", "&amp;")
+    let b = std.text.replace(a, "<", "&lt;")
+    let c = std.text.replace(b, ">", "&gt;")
+    let d = std.text.replace(c, "\"", "&quot;")
+    std.text.replace(d, "'", "&#39;")
+}
+
+pub fn money(v: Option<f64>) -> str {
+    match v {
+        .Some(x) => {
+            let s: str = "$"
+            std.text.push_f64_trimmed(mut s, x, 2u8)
+            s
+        }
+        .None => "—",
+    }
+}
+
+pub fn money3(v: Option<f64>) -> str {
+    match v {
+        .Some(x) => {
+            let s: str = "$"
+            std.text.push_f64_trimmed(mut s, x, 3u8)
+            s
+        }
+        .None => "—",
+    }
+}
+
+priv fn nav_link(href: str, label: str, active: str) -> str {
+    let cls = if active.eq(label) { "link on" } else { "link" }
+    "<a class=\"${cls}\" href=\"${href}\">${label}</a>"
+}
+
+pub fn font_response(file: str) -> Option<http.Response> {
+    match font_bytes(file) {
+        .Some(bytes) => {
+            let resp = http.Response.bytes(200, bytes).with_content_type("font/woff2")
+            let resp2 = add_resp_header(harden_response(resp), "Cache-Control", "public, max-age=31536000, immutable")
+            Option<http.Response>.Some(resp2)
+        }
+        .None => Option<http.Response>.None,
+    }
+}
+
+priv fn ago_label(ts: Option<str>, now_ns: i64) -> str {
+    match ts {
+        .Some(s) => {
+            let t = std.time.parse_rfc3339(s) catch { _ => return "time unknown" }
+            let diff = now_ns - t.ns
+            if diff <= 0 { return "just now" }
+            let secs = diff / 1_000_000_000
+            if secs < 60 { return "just now" }
+            let mins = secs / 60
+            if mins < 60 { return "${mins}m ago".clone() }
+            let hrs = mins / 60
+            if hrs < 24 { return "${hrs}h ago".clone() }
+            let days = hrs / 24
+            "${days}d ago".clone()
+        }
+        .None => "time unknown",
+    }
+}
+
+priv fn checked_stamp(ts: Option<str>, now_ns: i64) -> str {
+    let rel = ago_label(ts.clone(), now_ns)
+    match ts {
+        .Some(s) => {
+            if s.len() >= 16u64 {
+                let clock = s[11..16].clone()
+                "Checked ${rel} · ${clock} UTC"
+            } else {
+                "Checked ${rel}"
+            }
+        }
+        .None => "Checked time unknown",
+    }
+}
+
+priv fn pct_label(v: f64) -> str {
+    let s = ""
+    if v > 0.0 { s.push("↑ +") }
+    else if v < 0.0 { s.push("↓ ") }
+    else { s.push("· ") }
+    std.text.push_f64_trimmed(mut s, v, 1u8)
+    s.push("%")
+    s
+}
+
+priv fn monogram(name: str) -> str {
+    if name.len() > 0u64 { name[0..1].clone() } else { "?" }
+}
+
+priv fn layout(title: str, desc: str, path: str, body: str, active: str) -> str {
+    let s = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    s.push("<meta name=\"color-scheme\" content=\"light only\"><meta name=\"theme-color\" content=\"#F6F2E8\">")
+    s.push("<title>${esc(title)}</title><meta name=\"description\" content=\"${esc(desc)}\"><link rel=\"canonical\" href=\"https://gpuvista.com${path}\">")
+    s.push("<link rel=\"icon\" href=\"/static/favicon.svg\" type=\"image/svg+xml\"><meta property=\"og:title\" content=\"${esc(title)}\"><meta property=\"og:description\" content=\"${esc(desc)}\"><meta property=\"og:type\" content=\"website\"><meta property=\"og:url\" content=\"https://gpuvista.com${path}\"><meta property=\"og:site_name\" content=\"GPUVista\"><meta property=\"og:image\" content=\"https://gpuvista.com/og.png\"><meta property=\"og:image:width\" content=\"1200\"><meta property=\"og:image:height\" content=\"630\"><meta property=\"og:image:alt\" content=\"GPUVista — GPU cloud price index\"><meta name=\"twitter:card\" content=\"summary_large_image\"><meta name=\"twitter:title\" content=\"${esc(title)}\"><meta name=\"twitter:description\" content=\"${esc(desc)}\"><meta name=\"twitter:image\" content=\"https://gpuvista.com/og.png\">")
+    s.push("<link rel=\"preload\" href=\"/static/fonts/IBMPlexSans-normal-400.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>")
+    s.push("<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"WebSite\",\"name\":\"GPUVista\",\"url\":\"https://gpuvista.com/\",\"potentialAction\":{\"@type\":\"SearchAction\",\"target\":\"https://gpuvista.com/search?q={search_term_string}\",\"query-input\":\"required name=search_term_string\"}}</script>")
+    s.push("<style>${SITE_CSS}</style></head><body><a class=\"skip\" href=\"#main\">Skip to content</a>")
+    s.push("<header class=\"top\"><div class=\"wrap nav\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span>GPUVista</span></a><nav class=\"navlinks\" aria-label=\"Primary\">")
+    s.push(nav_link("/gpus", "GPUs", active))
+    s.push(nav_link("/providers", "Providers", active))
+    s.push(nav_link("/market", "Market", active))
+    s.push(nav_link("/compare", "Compare", active))
+    s.push(nav_link("/calculator", "Calculator", active))
+    s.push("</nav><span class=\"spacer\"></span><form class=\"search-mini\" action=\"/search\" method=\"get\" role=\"search\"><label class=\"sr-only\" for=\"site-search\">Search GPU models</label><input id=\"site-search\" type=\"search\" name=\"q\" placeholder=\"Search GPU or model\"><button type=\"submit\" aria-label=\"Search\">→</button></form></div></header>")
+    s.push("<main id=\"main\"><div class=\"wrap\">")
+    s.push(body)
+    s.push("</div></main><footer class=\"foot\"><div class=\"wrap\"><div class=\"row\"><div style=\"max-width:340px\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span>GPUVista</span></a><p class=\"small\" style=\"margin-top:10px\">Daylight price index for GPU compute. Listed prices from provider JSON APIs and static HTML pricing pages fetched via an isolated browser sidecar, normalized per GPU-hour, stamped with the time we checked them.</p></div><div class=\"cols\"><div><h3>Explore</h3><a href=\"/gpus\">GPU models</a><a href=\"/providers\">Providers</a><a href=\"/market\">Market</a><a href=\"/deals\">Cheapest offers</a><a href=\"/clusters\">Multi-GPU servers</a><a href=\"/best-cloud-gpu\">Best cloud GPU</a></div><div><h3>Tools</h3><a href=\"/compare\">Compare GPUs</a><a href=\"/calculator\">Cost calculator</a><a href=\"/methodology\">Methodology</a><a href=\"/v1/health\">API health</a></div></div></div><div class=\"disclosure\">GPUVista shows listed prices published by providers through their JSON APIs — they are not quotes or guaranteed availability. Outbound links go to provider websites; ranking is organic and we do not accept payment for placement. Some outbound links may earn a commission in future and will always be labelled. Unknown values stay unknown: missing prices render as an em dash, never zero or an estimate. © 2026 GPUVista · Built in Blood.</div></div></footer></body></html>")
+    s
+}
+
+priv fn add_resp_header(resp: http.Response, name: str, value: str) -> http.Response {
+    resp.clone().with_header(name, value)
+}
+
+pub fn harden_response(resp: http.Response) -> http.Response {
+    let r = add_resp_header(resp, "X-Content-Type-Options", "nosniff")
+    let r = add_resp_header(r, "Referrer-Policy", "strict-origin-when-cross-origin")
+    let r = add_resp_header(r, "X-Frame-Options", "DENY")
+    let r = add_resp_header(r, "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    let r = add_resp_header(r, "Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+    add_resp_header(r, "Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+}
+
+pub fn html_response(body: str) -> http.Response {
+    harden_response(http.Response.text(200, body.clone()).with_content_type("text/html; charset=utf-8"))
+}
+
+pub fn txt_response(ct: str, body: str) -> http.Response {
+    harden_response(http.Response.text(200, body.clone()).with_content_type(ct))
+}
+
+pub fn html_response_status(status: u16, body: str) -> http.Response {
+    harden_response(http.Response.text(status, body.clone()).with_content_type("text/html; charset=utf-8"))
+}
+
+pub fn not_found_html(path: str) -> str {
+    let body = "<div class=\"eyebrow\">404 · NOT FOUND</div><h1>That page is not on the price deck.</h1><p class=\"lede\">The URL may have moved, or the GPU, provider or offer is no longer tracked. Try the catalog or search.</p><div class=\"quick-chips\"><a class=\"chip\" href=\"/gpus\">All GPU models</a><a class=\"chip\" href=\"/providers\">Providers</a><a class=\"chip\" href=\"/market\">Market</a><a class=\"chip\" href=\"/search\">Search</a></div>"
+    layout("Page not found — GPUVista", "The requested page was not found on GPUVista.", path, body, "")
+}
+
+pub fn server_error_html() -> str {
+    let body = "<div class=\"eyebrow\">500 · SERVER ERROR</div><h1>The price deck hit a temporary fault.</h1><p class=\"lede\">We could not finish that request right now. The scheduler and API health endpoints remain available; please retry shortly.</p><div class=\"quick-chips\"><a class=\"chip\" href=\"/\">Home</a><a class=\"chip\" href=\"/v1/health\">API health</a></div>"
+    layout("Server error — GPUVista", "GPUVista encountered a temporary server error.", "/", body, "")
+}
+
+pub fn og_png_response() -> http.Response {
+    let bytes: Vec<u8> = std.enc.base64_decode_vec(OG_PNG_B64, .Standard) catch { _ => [] }
+    let resp = http.Response.bytes(200u16, move bytes).with_content_type("image/png")
+    add_resp_header(harden_response(resp), "Cache-Control", "public, max-age=31536000, immutable")
+}
+
+pub fn favicon_response() -> http.Response {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" rx=\"10\" fill=\"#F6F2E8\"/><rect x=\"10\" y=\"10\" width=\"44\" height=\"44\" rx=\"6\" fill=\"#D94A24\" stroke=\"#14140F\" stroke-width=\"4\"/><rect x=\"23\" y=\"23\" width=\"18\" height=\"18\" fill=\"#F6F2E8\"/></svg>"
+    let resp = http.Response.text(200u16, svg).with_content_type("image/svg+xml")
+    add_resp_header(harden_response(resp), "Cache-Control", "public, max-age=31536000, immutable")
+}
+
+priv fn median_for(key: str) -> Option<f64> needs { sql.Db } fails { sql.Error } {
+    let pairs = gpuvista.store.model_price_pairs(key)?
+    let samples: Vec<(i64, f64)> = []
+    for p in pairs {
+        samples.push((p.provider_id, p.per_gpu_usd_h))
+    }
+    gpuvista.domain.two_stage_median(samples)
+}
+
+priv fn gpu_keys() -> Vec<gpuvista.store.ModelKeyRow> needs { sql.Db } fails { sql.Error } {
+    gpuvista.store.gpu_model_keys()?
+}
+
+priv fn model_info(key: str) -> Option<GpuModelJson> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT model_key, vendor, marketing_name, architecture, release_year, memory_per_gpu_gb, memory_type, memory_bandwidth_gbs, tdp_watts, form_factor, gpu_class, use_cases, summary FROM gpu_models WHERE model_key = ?"
+    sql.query_opt<GpuModelJson>(q, [sql.text(key)])?
+}
+
+priv fn gpu_card(m: GpuModelJson, med: Option<f64>, provs: i64) -> str {
+    let cls = if m.gpu_class.eq("datacenter") { "pill voltage" } else { "pill" }
+    "<a class=\"card\" href=\"/gpus/${esc(m.model_key)}\"><div class=\"name\"><span>${esc(m.marketing_name)}</span><span class=\"${cls}\">${esc(m.gpu_class)}</span></div><div class=\"sub\">${esc(m.vendor)} · ${esc(m.architecture)} · ${m.memory_per_gpu_gb ?? 0} GB</div><div class=\"price\">${money(med)} <small>median / GPU·hr</small></div><div class=\"meta\">${provs} provider(s) live on-demand</div><div class=\"bar\"></div></a>"
+}
+
+priv fn opt_str(v: Option<str>) -> str {
+    match v { .Some(s) => s.trim().clone(), .None => "" }
+}
+
+priv fn nonempty(s: str) -> Option<str> {
+    if s.len() == 0u64 { Option<str>.None } else { Option<str>.Some(s.clone()) }
+}
+
+priv fn truthy(v: Option<str>) -> bool {
+    match v {
+        .Some(s) => {
+            let t = std.text.ascii_lower_str(s.trim())
+            t.eq("1") || t.eq("true") || t.eq("on") || t.eq("yes")
+        }
+        .None => false,
+    }
+}
+
+priv fn parse_page(v: Option<str>) -> u64 {
+    let raw = opt_str(v)
+    if raw.len() == 0u64 { return 1u64 }
+    let n = std.num.parse_u64(raw) catch { _ => return 1u64 }
+    if n == 0u64 { 1u64 } else { n }
+}
+
+priv fn parse_u64_opt(v: Option<str>) -> Option<i64> {
+    let raw = opt_str(v)
+    if raw.len() == 0u64 { return Option<i64>.None }
+    let n = std.num.parse_u64(raw) catch { _ => return Option<i64>.None }
+    if n > 100000u64 { return Option<i64>.Some(100000) }
+    Option<i64>.Some(n.to_i64())
+}
+
+priv fn parse_f64_opt(v: Option<str>) -> Option<f64> {
+    let raw = opt_str(v)
+    if raw.len() == 0u64 { return Option<f64>.None }
+    let f = std.num.parse_f64(raw) catch { _ => return Option<f64>.None }
+    if f < 0.0 { return Option<f64>.None }
+    Option<f64>.Some(f)
+}
+
+priv fn range_days_web(range: Option<str>) -> i64 {
+    let r = opt_str(range)
+    if r.eq("3m") { 90 }
+    else if r.eq("6m") { 180 }
+    else if r.eq("12m") { 365 }
+    else if r.eq("all") { 5000 }
+    else { 180 }
+}
+
+struct GpuFilters {
+    q: str
+    cls: str
+    vendor: str
+    mem: str
+    prov: str
+    maxp: str
+    instock: str
+    country: str
+    sort: str
+    page: str
+}
+
+priv fn append_param(mut u: str, key: str, val: str) {
+    if val.len() == 0u64 { return }
+    if u.contains("?") { u.push("&") } else { u.push("?") }
+    u.push(key)
+    u.push("=")
+    std.url.encode_component(mut u, val)
+}
+
+priv fn gpus_query(f: GpuFilters) -> str {
+    let u = "/gpus"
+    append_param(mut u, "q", f.q)
+    append_param(mut u, "gpu_class", f.cls)
+    append_param(mut u, "vendor", f.vendor)
+    append_param(mut u, "memory_min", f.mem)
+    append_param(mut u, "provider", f.prov)
+    append_param(mut u, "max_price", f.maxp)
+    append_param(mut u, "in_stock", f.instock)
+    append_param(mut u, "country", f.country)
+    append_param(mut u, "sort", f.sort)
+    if f.page.len() > 0u64 && !f.page.eq("1") { append_param(mut u, "page", f.page) }
+    u
+}
+
+priv fn billing_label(b: str) -> str {
+    if b.eq("on_demand") { "On-demand" }
+    else if b.eq("spot") { "Spot" }
+    else if b.eq("reserved") { "Reserved" }
+    else { "Custom" }
+}
+
+priv fn stock_badge(o: gpuvista.store.OfferListRow) -> str {
+    match o.available_bool {
+        .Some(true) => "<span class=\"pill hot\">in stock</span>",
+        .Some(_) => "<span class=\"pill\">sold out</span>",
+        .None => {
+            if o.availability_known {
+                "<span class=\"pill\">unavailable</span>"
+            } else {
+                "<span class=\"pill\">stock not published</span>"
+            }
+        }
+    }
+}
+
+priv fn offer_href(o: gpuvista.store.OfferListRow) -> str {
+    match o.offer_url {
+        .Some(u) => if u.len() > 0u64 { u.clone() } else { o.provider_website_url.clone() },
+        .None => o.provider_website_url.clone(),
+    }
+}
+
+priv fn outbound_link(href: str, label: str) -> str {
+    if href.len() == 0u64 { return "" }
+    "<a class=\"btn-ghost\" href=\"${esc(href)}\" target=\"_blank\" rel=\"noopener noreferrer\">${esc(label)} ↗</a>"
+}
+
+priv fn fmt1(v: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, v, 1u8)
+    s
+}
+
+priv fn summary_card(s: gpuvista.store.GpuSummaryRow, now_ns: i64) -> str {
+    "<a class=\"card\" href=\"/gpus/${esc(s.model_key)}\"><div class=\"name\"><span>${esc(s.marketing_name)}</span><span class=\"pill\">${esc(s.gpu_class)}</span></div><div class=\"sub\">${esc(s.vendor)} · ${s.memory_per_gpu_gb ?? 0} GB · ${esc(s.architecture)}</div><div class=\"price\">${money(s.lowest_usd_h)} <small>lowest / GPU·hr</small></div><div class=\"meta\">median ${money(s.median_usd_h)} · ${s.providers} provider(s) · ${s.in_stock} in stock</div><div class=\"stamp\" style=\"margin-top:6px\">${checked_stamp(s.last_checked, now_ns)}</div></a>"
+}
+
+
+priv fn fmt2(v: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, v, 2u8)
+    s
+}
+
+struct DetailFilters {
+    key: str
+    billing: str
+    mode: str
+    country: str
+    sort: str
+    range: str
+    page: str
+}
+
+priv fn detail_query(f: DetailFilters) -> str {
+    let u = "/gpus/${f.key}"
+    append_param(mut u, "billing", f.billing)
+    append_param(mut u, "available_mode", f.mode)
+    append_param(mut u, "country", f.country)
+    append_param(mut u, "sort", f.sort)
+    append_param(mut u, "range", f.range)
+    if f.page.len() > 0u64 && !f.page.eq("1") { append_param(mut u, "page", f.page) }
+    u
+}
+
+priv fn providers_query(q: str, country: str, ptype: str, api_kind: str, sort: str) -> str {
+    let u = "/providers"
+    append_param(mut u, "q", q)
+    append_param(mut u, "country", country)
+    append_param(mut u, "provider_type", ptype)
+    append_param(mut u, "api_kind", api_kind)
+    append_param(mut u, "sort", sort)
+    u
+}
+
+
+priv fn parse_f64_def(v: Option<str>, def: f64, lo: f64, hi: f64) -> f64 {
+    let raw = opt_str(v)
+    if raw.len() == 0u64 { return def }
+    let f = std.num.parse_f64(raw) catch { _ => return def }
+    if f < lo { return lo }
+    if f > hi { return hi }
+    f
+}
+
+priv fn fmt0(v: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, v, 0u8)
+    s
+}
+
+priv fn compare_url(keys: Vec<str>) -> str {
+    let u = "/compare?gpus="
+    let first = true
+    for k in keys {
+        if k.len() == 0u64 { continue }
+        if !first { u.push(",") }
+        std.url.encode_component(mut u, k)
+        first = false
+    }
+    u
+}
+
+priv fn find_summary(all: Vec<gpuvista.store.GpuSummaryRow>, key: str) -> Option<gpuvista.store.GpuSummaryRow> {
+    for s in all {
+        if s.model_key.eq(key) { return Option<gpuvista.store.GpuSummaryRow>.Some(s.clone()) }
+    }
+    Option<gpuvista.store.GpuSummaryRow>.None
+}
+
+priv fn calculator_query(gpu: str, count: str, hours: str, days: str, billing: str, provider: str, tab: str, buy_price: str, kwh: str, years: str, residual: str) -> str {
+    let u = "/calculator"
+    append_param(mut u, "gpu", gpu)
+    append_param(mut u, "count", count)
+    append_param(mut u, "hours", hours)
+    append_param(mut u, "days", days)
+    append_param(mut u, "billing", billing)
+    append_param(mut u, "provider", provider)
+    append_param(mut u, "tab", tab)
+    append_param(mut u, "buy_price", buy_price)
+    append_param(mut u, "kwh", kwh)
+    append_param(mut u, "years", years)
+    append_param(mut u, "residual", residual)
+    u
+}
+
+priv fn csv_escape(s: str) -> str {
+    let q = "\""
+    let doubled = "\"\""
+    let inner = std.text.replace(s, q, doubled)
+    return "\"${inner}\""
+}
+
+priv fn csv_escape_old(s: str) -> str {
+    "\"${std.text.replace(s, "\"", "\"\"")}\""
+}
+
+priv fn csv_f64(v: Option<f64>) -> str {
+    match v { .Some(x) => fmt2(x), .None => "" }
+}
+
+priv fn history_line_chart(snaps: Vec<gpuvista.store.DailySnapshotRow>, label: str) -> str {
+    let points = 0u64
+    let min_v = 1.0e30
+    let max_v = 0.0
+    for snap in snaps {
+        if snap.median_usd_h is .Some(v) {
+            if v < min_v { min_v = v }
+            if v > max_v { max_v = v }
+            points += 1u64
+        }
+    }
+    if points < 2u64 {
+        return "<div class=\"empty-state\"><b>Price history is collecting.</b> Daily snapshots are being recorded; a chart appears once at least two days are stored.</div>"
+    }
+    let span = max_v - min_v
+    if span <= 0.0 { span = 1.0 }
+    let pm = ""
+    let n = snaps.len()
+    for i in 0..n {
+        let x = 28.0 + i.to_f64() * (664.0 / (n - 1u64).to_f64())
+        match snaps[i].median_usd_h {
+            .Some(v) => {
+                let y = 154.0 - ((v - min_v) / span) * 120.0
+                if pm.len() == 0u64 { pm.push("M${fmt1(x)} ${fmt1(y)}") } else { pm.push(" L${fmt1(x)} ${fmt1(y)}") }
+            }
+            .None => (),
+        }
+    }
+    "<div class=\"chart-wrap\"><div class=\"chart-legend\"><span><i class=\"swatch cobalt\"></i> Median listed · ${esc(label)}</span><span class=\"stamp\">${snaps.len()} daily snapshots · high ${money(.Some(max_v))} · low ${money(.Some(min_v))}</span></div><svg class=\"price-chart\" viewBox=\"0 0 720 190\" role=\"img\" aria-label=\"Price history for ${esc(label)}\"><line x1=\"28\" y1=\"34\" x2=\"692\" y2=\"34\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><line x1=\"28\" y1=\"94\" x2=\"692\" y2=\"94\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><line x1=\"28\" y1=\"154\" x2=\"692\" y2=\"154\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><path d=\"${pm}\" fill=\"none\" stroke=\"#2447C9\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></div>".clone()
+}
+
+
+pub fn render_home() -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let provs = gpuvista.store.count_providers()?
+    let gpus = gpuvista.store.count_gpu_models()?
+    let offers = gpuvista.store.count_offers()?
+    let now_ns = std.sys.Clock.wall().ns
+    let summaries = gpuvista.store.gpu_summaries(.None, .None, .None, .None, .None, .Some("price_asc"), 500, 0)?
+
+    let ticker = ""
+    let ticker_n: u64 = 0
+    for s in summaries {
+        if s.lowest_usd_h is .Some(_) {
+            if ticker_n < 12u64 {
+                ticker.push("<span class=\"ticker-item\"><span class=\"ticker-name\">${esc(s.marketing_name)}</span><b>${money(s.lowest_usd_h)}</b><span class=\"tag\">lowest · ${s.providers} providers</span></span>")
+                ticker_n += 1
+            }
+        }
+    }
+
+    let feat_name = "GPU prices"
+    let feat_key = "h100-80gb"
+    let feat_low: Option<f64> = .None
+    let feat_med: Option<f64> = .None
+    let feat_prov: i64 = 0
+    let feat_offers: i64 = 0
+    let feat_checked: Option<str> = .None
+    let h100_found = false
+    for s in summaries {
+        if s.model_key.eq("h100-80gb") {
+            h100_found = true
+            feat_name = s.marketing_name.clone()
+            feat_key = s.model_key.clone()
+            feat_low = s.lowest_usd_h
+            feat_med = s.median_usd_h
+            feat_prov = s.providers
+            feat_offers = s.offers
+            feat_checked = s.last_checked.clone()
+            break
+        }
+    }
+    if !h100_found {
+        for s in summaries {
+            if s.lowest_usd_h is .Some(_) {
+                feat_name = s.marketing_name.clone()
+                feat_key = s.model_key.clone()
+                feat_low = s.lowest_usd_h
+                feat_med = s.median_usd_h
+                feat_prov = s.providers
+                feat_offers = s.offers
+                feat_checked = s.last_checked.clone()
+                break
+            }
+        }
+    }
+
+    let hero_panel = "<aside class=\"hero-panel\" aria-label=\"Today's GPU index snapshot\"><div><div class=\"index-head\"><div><div class=\"eyebrow\" style=\"margin-bottom:4px\">TODAY'S INDEX</div><a class=\"index-title\" href=\"/gpus/${esc(feat_key)}\">${esc(feat_name)}</a></div><span class=\"pill hot\">on-demand</span></div><div class=\"index-big\">${money(feat_low)}</div><div class=\"index-sub\">lowest listed / GPU·hr · median ${money(feat_med)} across ${feat_prov} provider(s)</div><svg class=\"hero-chart\" viewBox=\"0 0 420 110\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><line x1=\"0\" y1=\"22\" x2=\"420\" y2=\"22\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><line x1=\"0\" y1=\"56\" x2=\"420\" y2=\"56\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><line x1=\"0\" y1=\"90\" x2=\"420\" y2=\"90\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><path class=\"chart-line2\" d=\"M4 78 C60 74 90 64 140 68 C200 72 236 46 290 50 C342 54 378 32 416 36\"/><path class=\"chart-line\" d=\"M4 86 C54 82 86 70 134 74 C186 78 220 44 274 50 C326 56 366 22 416 28\"/><circle class=\"chart-dot\" cx=\"416\" cy=\"28\" r=\"4\"/></svg></div><div><div class=\"index-grid\"><div class=\"index-cell\"><div class=\"k\">Live offers</div><div class=\"v\">${feat_offers}</div></div><div class=\"index-cell\"><div class=\"k\">Coverage</div><div class=\"v\">${feat_prov} providers</div></div></div><div class=\"stamp\" style=\"margin-top:12px\">${checked_stamp(feat_checked, now_ns)}</div></div></aside>"
+
+    let body = "<section class=\"hero hero-paper\"><div><div class=\"eyebrow\">GPU CLOUD PRICE INDEX · LISTED PROVIDER PRICES</div><h1 class=\"hero-title\">Know what a GPU costs <em>before</em> you rent one.</h1><p class=\"lede\">Live listed prices from ${provs} cloud providers, normalized per GPU-hour. No invented numbers — every row keeps the time we checked it.</p><form class=\"search-big\" action=\"/search\" method=\"get\" role=\"search\"><label class=\"sr-only\" for=\"home-search\">Search GPU models</label><input id=\"home-search\" type=\"search\" name=\"q\" placeholder=\"Search H100, A100, RTX 4090…\"><button class=\"btn\" type=\"submit\">Search GPUs →</button></form><div class=\"quick-chips\" aria-label=\"Start from a question\"><span class=\"stamp\" style=\"padding:6px 2px\">START FROM A QUESTION</span><a class=\"chip\" href=\"/gpus?memory_min=80\">80 GB+ VRAM</a><a class=\"chip\" href=\"/gpus?max_price=1\">Under $1/hr</a><a class=\"chip\" href=\"/gpus?country=IN\">Cheapest in India</a><a class=\"chip\" href=\"/gpus?gpu_class=consumer\">Consumer GPUs</a><a class=\"chip\" href=\"/gpus\">All GPU models</a></div></div>${hero_panel}</section>"
+    if ticker_n > 0u64 {
+        body.push("<div class=\"ticker\" aria-label=\"Lowest listed GPU prices\"><div class=\"ticker-track\">${ticker}${ticker}</div></div>")
+    } else {
+        body.push("<div class=\"empty-state\">No live offers yet. Run the fetch worker to populate listed prices.</div>")
+    }
+
+    let rows = ""
+    let shown: u64 = 0
+    for s in summaries {
+        if s.offers > 0 && s.lowest_usd_h is .Some(_) && shown < 10u64 {
+            rows.push("<tr><td><a href=\"/gpus/${esc(s.model_key)}\"><b>${esc(s.marketing_name)}</b></a><div class=\"stamp\">${esc(s.vendor)} · ${s.memory_per_gpu_gb ?? 0} GB · ${esc(s.gpu_class)}</div></td><td><span class=\"marker price-cell\">${money(s.lowest_usd_h)}</span></td><td class=\"num\">${money(s.median_usd_h)}</td><td class=\"num\">${s.providers}</td><td class=\"hide-sm\"><span class=\"stamp\">${checked_stamp(s.last_checked, now_ns)}</span></td></tr>")
+            shown += 1
+        }
+    }
+    let table_html = if shown == 0u64 {
+        "<div class=\"empty-state\"><b>No tracked prices yet.</b> Once providers respond, the cheapest listed offers appear here.</div>"
+    } else {
+        "<div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">GPU</th><th scope=\"col\">Lowest listed</th><th scope=\"col\">Median</th><th scope=\"col\">Providers</th><th scope=\"col\" class=\"hide-sm\">Checked</th></tr></thead><tbody>${rows}</tbody></table></div>".clone()
+    }
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">MARKET TABLE</div><h2>Today's cheapest by GPU</h2><p>Lowest listed on-demand price per GPU-hour, with median and live coverage.</p></div><a class=\"more\" href=\"/gpus\">All GPUs →</a></div>${table_html}</section>")
+
+    let movers = gpuvista.store.market_movers(7, 6)?
+    let movers_html = ""
+    if movers.len() == 0 {
+        movers_html.push("<div class=\"empty-state\"><b>History is collecting.</b> Daily snapshots are being recorded now. Weekly and monthly movers will appear as the series builds — we never estimate a trend from a single day.</div>")
+    } else {
+        let mrows = ""
+        for m in movers {
+            let cls = if m.pct_change < 0.0 { "gain" } else if m.pct_change > 0.0 { "loss" } else { "" }
+            mrows.push("<tr><td><a href=\"/gpus/${esc(m.gpu_model_key)}\"><b>${esc(m.marketing_name)}</b></a></td><td class=\"num\">${money(.Some(m.old_median_usd_h))} → ${money(.Some(m.new_median_usd_h))}</td><td class=\"num ${cls}\">${pct_label(m.pct_change)}</td><td class=\"hide-sm stamp\">${esc(m.latest_day)}</td></tr>")
+        }
+        movers_html.push("<div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">GPU</th><th scope=\"col\">7-day median move</th><th scope=\"col\">Change</th><th scope=\"col\" class=\"hide-sm\">Latest snapshot</th></tr></thead><tbody>${mrows}</tbody></table></div>")
+    }
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">PRICE MOVES</div><h2>What moved this week</h2><p>Median listed price change, measured from daily snapshots — not estimates.</p></div><a class=\"more\" href=\"/market\">Market →</a></div>${movers_html}</section>")
+
+    let prov_cards = ""
+    let ps = gpuvista.store.provider_summaries(.None, .None, .None, .None, .Some("offers_desc"), 6, 0)?
+    for p in ps {
+        let cc = p.country_code ?? "XX"
+        prov_cards.push("<a class=\"card provider-card\" href=\"/providers/${esc(p.slug)}\"><span class=\"monogram\" aria-hidden=\"true\">${esc(monogram(p.name))}</span><span><span class=\"name\">${esc(p.name)}</span><span class=\"sub\">${esc(cc)} · ${esc(p.provider_type)}</span><span class=\"meta\">${p.offers} offers · ${p.gpu_models} GPU models<br>from ${money(p.lowest_usd_h)} · ${checked_stamp(p.last_success_at, now_ns)}</span></span></a>")
+    }
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">PROVIDERS</div><h2>Clouds feeding the index</h2><p>Every provider is tracked through its own adapter — JSON APIs and static HTML pricing pages via an isolated browser sidecar.</p></div><a class=\"more\" href=\"/providers\">All ${provs} providers →</a></div><div class=\"grid g3\">${prov_cards}</div></section>")
+
+    body.push("<section class=\"section\"><div class=\"method-band\"><div class=\"m\"><div class=\"n\">01 / SOURCE</div><h3>JSON APIs + static HTML</h3><p class=\"small\">Prices come from provider pricing APIs and static pricing pages rendered in an isolated browser sidecar on a schedule. No third-party guesses.</p></div><div class=\"m\"><div class=\"n\">02 / CALCULATION</div><h3>Two-stage median</h3><p class=\"small\">Each provider gets one voice: per-provider median first, then the median across providers. Missing prices render as an em dash, never zero.</p></div><div class=\"m\"><div class=\"n\">03 / FRESHNESS</div><h3>Checked timestamps</h3><p class=\"small\">Every price keeps the time we last saw it. “Checked 8m ago” is a real timestamp, not a marketing badge.</p></div></div></section>")
+
+    let faq = "<section class=\"section grid g2\"><div><div class=\"eyebrow\">OPEN LEDGER</div><h2>Numbers you can audit.</h2><p>We publish the rules behind every number: what counts as a listed price, how the median is built, what we exclude, and how we handle missing stock.</p><p class=\"small\">${gpus} GPU models tracked · ${offers} live offers · ${provs} providers · one monthly convention: 720 hours.</p><a class=\"btn\" href=\"/methodology\">Read methodology →</a></div><div class=\"faq\"><details open><summary>How is the headline price calculated?</summary><p>Each GPU's median is the two-stage median of live on-demand offers: median per provider first, then median across providers. The lowest listed price is the cheapest live on-demand offer that is not marked sold out.</p></details><details><summary>What does “Checked 8m ago” mean?</summary><p>It is the age of the last successful provider fetch that contributed to that row, shown in UTC. If a timestamp is missing, we say time unknown instead of guessing.</p></details><details><summary>Why does a GPU show an em dash?</summary><p>The provider did not publish a usable price, or no live offer exists for that model. We never show zero or an estimate for missing data.</p></details><details><summary>Do providers pay for ranking?</summary><p>No. Sorting is organic: prices are ordered lowest first unless you choose another sort. Any future affiliate or sponsored link will be labelled clearly.</p></details></div></section>"
+    body.push(faq)
+
+    layout("GPUVista — GPU cloud price index", "Compare live cloud GPU rental prices per GPU-hour across ${provs} providers, with median prices, coverage and checked timestamps.", "/", body, "Home")
+}
+
+pub fn render_gpus(q_opt: Option<str>, class_opt: Option<str>, vendor_opt: Option<str>, mem_opt: Option<str>, prov_opt: Option<str>, maxp_opt: Option<str>, in_stock_opt: Option<str>, country_opt: Option<str>, sort_opt: Option<str>, page_opt: Option<str>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_ns = std.sys.Clock.wall().ns
+    let q = opt_str(q_opt)
+    let cls = opt_str(class_opt)
+    let vendor = opt_str(vendor_opt)
+    let mem = opt_str(mem_opt)
+    let prov = opt_str(prov_opt)
+    let maxp = opt_str(maxp_opt)
+    let instock = if truthy(in_stock_opt) { "1" } else { "" }
+    let country = opt_str(country_opt)
+    let sort_raw = opt_str(sort_opt)
+    let sort = if sort_raw.len() == 0u64 { "price_asc" } else { sort_raw.clone() }
+    let page_in = parse_page(page_opt)
+    let mem_min = parse_u64_opt(mem_opt)
+    let max_price = parse_f64_opt(maxp_opt)
+
+    let all = gpuvista.store.gpu_summaries_filtered(nonempty(q.clone()), nonempty(cls.clone()), nonempty(vendor.clone()), mem_min, nonempty(prov.clone()), nonempty(country.clone()), max_price, instock.len() > 0u64, .Some(sort.clone()), 500, 0)?
+    let total = all.len()
+    let per_page: u64 = 12u64
+    let pages: u64 = if total == 0u64 { 1u64 } else { (total + per_page - 1u64) / per_page }
+    let page: u64 = if page_in > pages { pages } else { page_in }
+    let start: u64 = (page - 1u64) * per_page
+    let shown: Vec<gpuvista.store.GpuSummaryRow> = []
+    let i: u64 = start
+    while i < total && shown.len() < per_page {
+        shown.push(all[i].clone())
+        i += 1u64
+    }
+
+    let rows = ""
+    for s in shown {
+        rows.push("<tr><td><a href=\"/gpus/${esc(s.model_key)}\"><b>${esc(s.marketing_name)}</b></a><div class=\"stamp\">${esc(s.vendor)} · ${esc(s.architecture)} · ${s.memory_per_gpu_gb ?? 0} GB</div></td><td><span class=\"marker price-cell\">${money(s.lowest_usd_h)}</span></td><td class=\"num\">${money(s.median_usd_h)}</td><td class=\"num\">${s.providers}</td><td class=\"num\">${s.in_stock} / ${s.offers}</td><td class=\"hide-sm\"><span class=\"stamp\">${checked_stamp(s.last_checked, now_ns)}</span></td></tr>")
+    }
+    let table_html = if total == 0u64 {
+        "<div class=\"empty-state\"><b>No GPU models match these filters.</b><br>Try removing a filter or <a href=\"/gpus\"><u>clear all filters</u></a>.</div>"
+    } else {
+        "<div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">GPU</th><th scope=\"col\">Lowest listed</th><th scope=\"col\">Median</th><th scope=\"col\">Providers</th><th scope=\"col\">In stock / offers</th><th scope=\"col\" class=\"hide-sm\">Checked</th></tr></thead><tbody>${rows}</tbody></table></div>".clone()
+    }
+
+    let base = GpuFilters { q: q.clone(), cls: cls.clone(), vendor: vendor.clone(), mem: mem.clone(), prov: prov.clone(), maxp: maxp.clone(), instock: instock.clone(), country: country.clone(), sort: sort.clone(), page: "" }
+    let chips = ""
+    if q.len() > 0u64 {
+        let f2 = base.clone()
+        f2.q = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Search: ${esc(q)} ×</a>")
+    }
+    if cls.len() > 0u64 {
+        let f2 = base.clone()
+        f2.cls = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Class: ${esc(cls)} ×</a>")
+    }
+    if vendor.len() > 0u64 {
+        let f2 = base.clone()
+        f2.vendor = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Vendor: ${esc(vendor)} ×</a>")
+    }
+    if mem.len() > 0u64 {
+        let f2 = base.clone()
+        f2.mem = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Memory: ${esc(mem)}+ GB ×</a>")
+    }
+    if prov.len() > 0u64 {
+        let f2 = base.clone()
+        f2.prov = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Provider: ${esc(prov)} ×</a>")
+    }
+    if maxp.len() > 0u64 {
+        let f2 = base.clone()
+        f2.maxp = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Max: $${esc(maxp)}/hr ×</a>")
+    }
+    if instock.len() > 0u64 {
+        let f2 = base.clone()
+        f2.instock = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">In stock only ×</a>")
+    }
+    if country.len() > 0u64 {
+        let f2 = base.clone()
+        f2.country = ""
+        chips.push("<a class=\"chip on\" href=\"${gpus_query(f2)}\">Country: ${esc(country)} ×</a>")
+    }
+
+    let prov_opts = "<option value=\"\">Any provider</option>"
+    let ps = gpuvista.store.provider_summaries(.None, .None, .None, .None, .Some("name"), 200, 0)?
+    let country_vals: Vec<str> = []
+    for p in ps {
+        let sel = if p.slug.eq(prov) { " selected" } else { "" }
+        prov_opts.push("<option value=\"${esc(p.slug)}\"${sel}>${esc(p.name)}</option>")
+        match p.country_code {
+            .Some(cc) => {
+                if cc.len() > 0u64 && !cc.eq("XX") && !country_vals.contains(cc.clone()) { country_vals.push(cc.clone()) }
+            }
+            .None => (),
+        }
+    }
+    if country.len() > 0u64 && !country_vals.contains(country.clone()) { country_vals.push(country.clone()) }
+    country_vals.sort()
+    let cls_opts = "<option value=\"\">Any class</option>"
+    let classes = ["datacenter", "workstation", "consumer", "other"]
+    let class_labels = ["Data center", "Workstation", "Consumer", "Other"]
+    for ci in 0..4u64 {
+        let sel = if cls.eq(classes[ci]) { " selected" } else { "" }
+        cls_opts.push("<option value=\"${classes[ci]}\"${sel}>${class_labels[ci]}</option>")
+    }
+    let mem_opts = "<option value=\"\">Any memory</option>"
+    let mem_vals = ["16", "24", "40", "48", "80", "141"]
+    let mem_labels = ["16 GB+", "24 GB+", "40 GB+", "48 GB+", "80 GB+", "141 GB+"]
+    for mi in 0..6u64 {
+        let sel = if mem.eq(mem_vals[mi]) { " selected" } else { "" }
+        mem_opts.push("<option value=\"${mem_vals[mi]}\"${sel}>${mem_labels[mi]}</option>")
+    }
+    let sort_opts = ""
+    let sort_vals = ["price_asc", "price_desc", "providers_desc", "memory_desc", "offers_desc", "name"]
+    let sort_labels = ["Lowest price first", "Highest price first", "Most providers", "Most memory", "Most offers", "Name A–Z"]
+    let sort_label = "Lowest price first"
+    for si in 0..6u64 {
+        let sel = if sort.eq(sort_vals[si]) { " selected" } else { "" }
+        if sort.eq(sort_vals[si]) { sort_label = sort_labels[si].clone() }
+        sort_opts.push("<option value=\"${sort_vals[si]}\"${sel}>${sort_labels[si]}</option>")
+    }
+    let country_opts = "<option value=\"\">Any country</option>"
+    for c in country_vals {
+        let sel = if country.eq(c) { " selected" } else { "" }
+        country_opts.push("<option value=\"${esc(c)}\"${sel}>${esc(c)}</option>")
+    }
+    let checked_in = if instock.len() > 0u64 { " checked" } else { "" }
+    let filter_form = "<form class=\"filter-bar\" method=\"get\" action=\"/gpus\"><div class=\"frow\"><label class=\"f\">Search<input type=\"search\" name=\"q\" value=\"${esc(q)}\" placeholder=\"H100, A100, RTX…\"></label><label class=\"f\">Class<select name=\"gpu_class\">${cls_opts}</select></label><label class=\"f\">Vendor<input name=\"vendor\" value=\"${esc(vendor)}\" placeholder=\"NVIDIA\"></label><label class=\"f\">Memory<select name=\"memory_min\">${mem_opts}</select></label><label class=\"f\">Provider<select name=\"provider\">${prov_opts}</select></label><label class=\"f\">Max $/GPU·hr<input name=\"max_price\" inputmode=\"decimal\" value=\"${esc(maxp)}\" placeholder=\"2.00\"></label><label class=\"f\">Country<select name=\"country\">${country_opts}</select></label><label class=\"f\">Sort<select name=\"sort\">${sort_opts}</select></label><label class=\"f check\"><input type=\"checkbox\" name=\"in_stock\" value=\"1\"${checked_in}> In stock only</label><div class=\"factions\"><button class=\"btn\" type=\"submit\">Apply filters</button><a class=\"btn-ghost\" href=\"/gpus\">Reset</a></div></div></form>"
+
+    let pager = ""
+    if pages > 1u64 {
+        let prev_link = ""
+        if page > 1u64 {
+            let fp = base.clone()
+            fp.page = "${page - 1u64}"
+            prev_link = gpus_query(fp)
+        }
+        let next_link = ""
+        if page < pages {
+            let fn2 = base.clone()
+            fn2.page = "${page + 1u64}"
+            next_link = gpus_query(fn2)
+        }
+        pager.push("<nav class=\"pager\" aria-label=\"Pagination\">")
+        if prev_link.len() > 0u64 { pager.push("<a class=\"btn-ghost\" href=\"${prev_link}\">← Previous</a>") }
+        pager.push("<span class=\"stamp\">Page ${page} of ${pages} · ${total} GPU models</span>")
+        if next_link.len() > 0u64 { pager.push("<a class=\"btn-ghost\" href=\"${next_link}\">Next →</a>") }
+        pager.push("</nav>")
+    }
+    let body = "<div class=\"eyebrow\">GPU CATALOG</div><h1>GPU models</h1><p class=\"lede\">Every tracked accelerator, with its lowest listed price, market median, live provider coverage and the time we last checked it.</p><div class=\"section\">${filter_form}<div class=\"active-filters\">${chips}</div><div class=\"result-meta\"><span class=\"stamp\">${total} model(s) · ${sort_label}</span><span class=\"stamp\">Lists shown in USD per GPU-hour · 720h month</span></div>${table_html}${pager}</div>"
+    layout("GPU models and prices — GPUVista", "Browse GPU models with lowest listed prices, market medians, coverage and checked timestamps across cloud providers.", "/gpus", body, "GPUs")
+}
+
+
+pub fn render_gpu_detail(key: str, billing_opt: Option<str>, mode_opt: Option<str>, country_opt: Option<str>, sort_opt: Option<str>, range_opt: Option<str>, page_opt: Option<str>) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(m) = model_info(key)? else { return .None }
+    let now_ns = std.sys.Clock.wall().ns
+    let found_list = gpuvista.store.gpu_summaries(.Some(key.clone()), .None, .None, .None, .None, .None, 500, 0)?
+    let summary_opt: Option<gpuvista.store.GpuSummaryRow> = .None
+    for row in found_list {
+        if row.model_key.eq(key) {
+            summary_opt = .Some(row.clone())
+            break
+        }
+    }
+    let .Some(s) = summary_opt else { return .None }
+
+    let all_offers = gpuvista.store.list_offers_filtered(.Some(key.clone()), .None, .None, .None, .Some("all"), .None, .None, .None, .Some("price_asc"), 2000, 0)?
+    let countries: Vec<str> = []
+    for o in all_offers {
+        match o.country_code {
+            .Some(c) => {
+                if c.len() > 0u64 && !countries.contains(c.clone()) { countries.push(c.clone()) }
+            }
+            .None => (),
+        }
+    }
+
+    let billing = opt_str(billing_opt)
+    let mode_raw = opt_str(mode_opt)
+    let mode = if mode_raw.len() == 0u64 || mode_raw.eq("hide_sold_out") { "hide_sold_out" }
+        else if mode_raw.eq("all") { "all" }
+        else { "in_stock" }
+    let country = opt_str(country_opt)
+    let sort_raw = opt_str(sort_opt)
+    let sort = if sort_raw.len() == 0u64 { "price_asc" } else { sort_raw.clone() }
+    let range_raw = opt_str(range_opt)
+    let range = if range_raw.len() == 0u64 { "6m" } else { range_raw.clone() }
+
+    let page_in = parse_page(page_opt)
+    let per_page: u64 = 50u64
+    let total_offers = gpuvista.store.count_offers_filtered(.Some(key.clone()), .None, nonempty(billing.clone()), .Some(mode.clone()), .None, nonempty(country.clone()))?
+    let pages: u64 = if total_offers == 0 { 1u64 } else { (total_offers.to_u64() + per_page - 1u64) / per_page }
+    let page: u64 = if page_in > pages { pages } else { page_in }
+    let offset: u64 = (page - 1u64) * per_page
+    let offers = gpuvista.store.list_offers_filtered(.Some(key.clone()), .None, nonempty(billing.clone()), .None, .Some(mode.clone()), .None, .None, nonempty(country.clone()), .Some(sort.clone()), per_page.to_i64(), offset.to_i64())?
+
+    let lowest_offer: Option<gpuvista.store.OfferListRow> = .None
+    let confirmed_offer: Option<gpuvista.store.OfferListRow> = .None
+    for o in all_offers {
+        if o.billing.eq("on_demand") && o.per_gpu_usd_h is .Some(_) {
+            let sold_out = o.availability_known && o.available_bool is .Some(false)
+            if !sold_out && lowest_offer.is_none() { lowest_offer = .Some(o.clone()) }
+            if o.available_bool is .Some(true) && confirmed_offer.is_none() { confirmed_offer = .Some(o.clone()) }
+        }
+    }
+
+    let lowest_price: Option<f64> = match lowest_offer { .Some(o) => o.per_gpu_usd_h, .None => .None }
+    let confirmed_price: Option<f64> = match confirmed_offer { .Some(o) => o.per_gpu_usd_h, .None => .None }
+    let lowest_who = match lowest_offer {
+        .Some(o) => {
+            let href = offer_href(o)
+            "<a href=\"/providers/${esc(o.provider_slug)}\"><b>${esc(o.provider)}</b></a><div class=\"stamp\">${checked_stamp(.Some(o.last_seen_at.clone()), now_ns)}</div><div style=\"margin-top:8px\">${outbound_link(href, "Rent at ${o.provider}")}</div>"
+        }
+        .None => "<span class=\"muted small\">No live on-demand offer</span>",
+    }
+    let confirmed_who = match confirmed_offer {
+        .Some(o) => {
+            let href = offer_href(o)
+            "<a href=\"/providers/${esc(o.provider_slug)}\"><b>${esc(o.provider)}</b></a><div class=\"stamp\">${checked_stamp(.Some(o.last_seen_at.clone()), now_ns)}</div><div style=\"margin-top:8px\">${outbound_link(href, "Rent at ${o.provider}")}</div>"
+        }
+        .None => "<span class=\"muted small\">No provider currently reports in stock</span>",
+    }
+
+    let rows = ""
+    for o in offers {
+        let gname = match o.gpu_model_key { .Some(g) => g.clone(), .None => o.config_label.clone() }
+        let gpu_link = "<a href=\"/gpus/${esc(gname)}\"><b>${esc(o.config_label)}</b></a>"
+        let total = match o.total_usd_h { .Some(v) => " · ${money(.Some(v))} total".clone(), .None => "" }
+        rows.push("<tr><td><a href=\"/providers/${esc(o.provider_slug)}\"><b>${esc(o.provider)}</b></a></td><td>${gpu_link}<div class=\"stamp\">${esc(o.sku)}</div></td><td><span class=\"marker price-cell\">${money(o.per_gpu_usd_h)}</span><div class=\"stamp\">${total}</div></td><td>${billing_label(o.billing)}</td><td>${stock_badge(o)}<div class=\"stamp\">${checked_stamp(.Some(o.last_seen_at.clone()), now_ns)}</div></td><td class=\"hide-sm\">${esc(o.region_label ?? o.country_code ?? "—")}</td><td>${outbound_link(offer_href(o), "Rent")}</td></tr>")
+    }
+    let offers_html = if offers.len() == 0u64 {
+        "<div class=\"empty-state\"><b>No offers match these filters.</b> Try “All billing” or show sold out configurations.</div>"
+    } else {
+        "<div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">Provider</th><th scope=\"col\">Configuration</th><th scope=\"col\">Per GPU/hr</th><th scope=\"col\">Billing</th><th scope=\"col\">Stock · checked</th><th scope=\"col\" class=\"hide-sm\">Region</th><th scope=\"col\"></th></tr></thead><tbody>${rows}</tbody></table></div>".clone()
+    }
+
+    let b_opts = "<option value=\"\">All billing</option>"
+    let b_vals = ["on_demand", "spot", "reserved"]
+    let b_labels = ["On-demand", "Spot", "Reserved"]
+    for bi in 0..3u64 {
+        let sel = if billing.eq(b_vals[bi]) { " selected" } else { "" }
+        b_opts.push("<option value=\"${b_vals[bi]}\"${sel}>${b_labels[bi]}</option>")
+    }
+    let m_all = if mode.eq("all") { " selected" } else { "" }
+    let m_in = if mode.eq("in_stock") { " selected" } else { "" }
+    let m_hide = if mode.eq("hide_sold_out") { " selected" } else { "" }
+    let mode_opts = "<option value=\"hide_sold_out\"${m_hide}>Hide sold out</option><option value=\"in_stock\"${m_in}>In stock only</option><option value=\"all\"${m_all}>Show sold out</option>"
+    let c_opts = "<option value=\"\">Any country</option>"
+    for c in countries {
+        let sel = if country.eq(c) { " selected" } else { "" }
+        c_opts.push("<option value=\"${esc(c)}\"${sel}>${esc(c)}</option>")
+    }
+    let s_opts = ""
+    let s_vals = ["price_asc", "price_desc", "provider", "freshness"]
+    let s_labels = ["Lowest price first", "Highest price first", "Provider A–Z", "Recently seen"]
+    for si in 0..4u64 {
+        let sel = if sort.eq(s_vals[si]) { " selected" } else { "" }
+        s_opts.push("<option value=\"${s_vals[si]}\"${sel}>${s_labels[si]}</option>")
+    }
+    let dbase = DetailFilters { key: key.clone(), billing: billing.clone(), mode: mode.clone(), country: country.clone(), sort: sort.clone(), range: range.clone(), page: "" }
+    let filter_form = "<form class=\"filter-bar\" method=\"get\" action=\"/gpus/${esc(key)}\"><div class=\"frow\"><label class=\"f\">Billing<select name=\"billing\">${b_opts}</select></label><label class=\"f\">Stock<select name=\"available_mode\">${mode_opts}</select></label><label class=\"f\">Country<select name=\"country\">${c_opts}</select></label><label class=\"f\">Sort<select name=\"sort\">${s_opts}</select></label><input type=\"hidden\" name=\"range\" value=\"${esc(range)}\"><div class=\"factions\"><button class=\"btn\" type=\"submit\">Apply</button><a class=\"btn-ghost\" href=\"/gpus/${esc(key)}\">Reset</a></div></div></form>"
+    let offer_pager = ""
+    if pages > 1u64 {
+        offer_pager.push("<nav class=\"pager\" aria-label=\"Offer pagination\">")
+        if page > 1u64 {
+            let pf = dbase.clone()
+            pf.page = "${page - 1u64}"
+            offer_pager.push("<a class=\"btn-ghost\" href=\"${detail_query(pf)}\">← Previous</a>")
+        }
+        offer_pager.push("<span class=\"stamp\">Page ${page} of ${pages} · ${offers.len()} of ${total_offers} offers</span>")
+        if page < pages {
+            let pf2 = dbase.clone()
+            pf2.page = "${page + 1u64}"
+            offer_pager.push("<a class=\"btn-ghost\" href=\"${detail_query(pf2)}\">Next →</a>")
+        }
+        offer_pager.push("</nav>")
+    } else {
+        offer_pager.push("<div class=\"stamp\" style=\"margin:8px 0\">Showing ${offers.len()} of ${total_offers} matching offers</div>")
+    }
+
+    let range_tabs = ""
+    let r_vals = ["3m", "6m", "12m", "all"]
+    let r_labels = ["3M", "6M", "12M", "All"]
+    for ri in 0..4u64 {
+        let rf = dbase.clone()
+        rf.range = r_vals[ri].clone()
+        let cls = if range.eq(r_vals[ri]) { "chip on" } else { "chip" }
+        range_tabs.push("<a class=\"${cls}\" href=\"${detail_query(rf)}\">${r_labels[ri]}</a>")
+    }
+
+    let snaps = gpuvista.store.snapshot_rows(key.clone(), range_days_web(.Some(range.clone())))?
+    let chart_html = ""
+    let table_html = ""
+    if snaps.len() < 2u64 {
+        chart_html.push("<div class=\"empty-state\"><b>Price history is collecting.</b> Daily snapshots are being recorded for this GPU. A line chart appears once at least two days are stored — we never invent a history.</div>")
+    } else {
+        let min_v = 1.0e30
+        let max_v = 0.0
+        let points = 0u64
+        for snap in snaps {
+            if snap.median_usd_h is .Some(v) {
+                if v < min_v { min_v = v }
+                if v > max_v { max_v = v }
+                points += 1u64
+            }
+            if snap.lowest_usd_h is .Some(v) {
+                if v < min_v { min_v = v }
+                if v > max_v { max_v = v }
+            }
+        }
+        if points < 2u64 {
+            chart_html.push("<div class=\"empty-state\"><b>Price history is collecting.</b> This range has fewer than two daily medians so far.</div>")
+        } else {
+            let span = max_v - min_v
+            if span <= 0.0 { span = 1.0 }
+            let pm = ""
+            let pl = ""
+            let dots = ""
+            let n = snaps.len()
+            for i in 0..n {
+                let x = 28.0 + i.to_f64() * (664.0 / (n - 1u64).to_f64())
+                let snap_med = snaps[i].median_usd_h
+                let snap_low = snaps[i].lowest_usd_h
+                match snap_med {
+                    .Some(v) => {
+                        let y = 154.0 - ((v - min_v) / span) * 120.0
+                        if pm.len() == 0u64 { pm.push("M${fmt1(x)} ${fmt1(y)}") } else { pm.push(" L${fmt1(x)} ${fmt1(y)}") }
+                        dots.push("<circle cx=\"${fmt1(x)}\" cy=\"${fmt1(y)}\" r=\"2.6\" fill=\"#2447C9\"/>")
+                    }
+                    .None => (),
+                }
+                match snap_low {
+                    .Some(v) => {
+                        let y = 154.0 - ((v - min_v) / span) * 120.0
+                        if pl.len() == 0u64 { pl.push("M${fmt1(x)} ${fmt1(y)}") } else { pl.push(" L${fmt1(x)} ${fmt1(y)}") }
+                    }
+                    .None => (),
+                }
+            }
+            chart_html.push("<div class=\"chart-wrap\"><div class=\"chart-legend\"><span><i class=\"swatch cobalt\"></i> Median listed</span><span><i class=\"swatch signal\"></i> Lowest listed</span><span class=\"stamp\">${snaps.len()} daily snapshots · high ${money(.Some(max_v))} · low ${money(.Some(min_v))}</span></div><svg class=\"price-chart\" viewBox=\"0 0 720 190\" role=\"img\" aria-label=\"Price history for ${esc(m.marketing_name)}\"><title>Price history for ${esc(m.marketing_name)}</title><desc>Daily lowest and median listed price per GPU-hour.</desc><line x1=\"28\" y1=\"34\" x2=\"692\" y2=\"34\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><line x1=\"28\" y1=\"94\" x2=\"692\" y2=\"94\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><line x1=\"28\" y1=\"154\" x2=\"692\" y2=\"154\" stroke=\"#D8D2C0\" stroke-dasharray=\"2 6\"/><path d=\"${pm}\" fill=\"none\" stroke=\"#2447C9\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"${pl}\" fill=\"none\" stroke=\"#D94A24\" stroke-width=\"1.8\" stroke-dasharray=\"5 4\" stroke-linejoin=\"round\"/>${dots}</svg></div>")
+        }
+        let trows = ""
+        for snap in snaps {
+            trows.push("<tr><td class=\"num\">${esc(snap.day)}</td><td class=\"num\">${money(snap.lowest_usd_h)}</td><td class=\"num\">${money(snap.median_usd_h)}</td><td class=\"num\">${snap.providers}</td><td class=\"num\">${snap.offers}</td></tr>")
+        }
+        table_html.push("<details class=\"history-table\"><summary>View price history table</summary><div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Lowest</th><th scope=\"col\">Median</th><th scope=\"col\">Providers</th><th scope=\"col\">Offers</th></tr></thead><tbody>${trows}</tbody></table></div></details>")
+    }
+
+    let similar = ""
+    let sims = gpuvista.store.gpu_summaries(.None, .Some(s.gpu_class.clone()), .None, .None, .None, .Some("price_asc"), 20, 0)?
+    let sim_n: u64 = 0
+    for sim in sims {
+        if !sim.model_key.eq(key) && sim.offers > 0 && sim_n < 4u64 {
+            similar.push(summary_card(sim, now_ns))
+            sim_n += 1u64
+        }
+    }
+
+    let lowest_provider = match lowest_offer { .Some(o) => o.provider.clone(), .None => "no live provider" }
+    let med_text = money(s.median_usd_h)
+    let low_text = money(lowest_price)
+    let body = "<nav class=\"crumbs\" aria-label=\"Breadcrumb\"><a href=\"/\">Home</a> / <a href=\"/gpus\">GPUs</a> / <span>${esc(m.marketing_name)}</span></nav><div class=\"detail-head\"><div><div class=\"eyebrow\">GPU DETAIL · ${esc(m.vendor)} · ${esc(m.architecture)}</div><h1>${esc(m.marketing_name)}</h1><p class=\"lede\">${esc(m.summary)}</p><div class=\"chips\"><span class=\"chip\">${m.memory_per_gpu_gb ?? 0} GB ${esc(m.memory_type)}</span><span class=\"chip\">${esc(m.gpu_class)}</span><span class=\"chip\">${esc(m.form_factor)}</span><span class=\"chip\">${m.memory_bandwidth_gbs ?? 0} GB/s</span></div></div><div class=\"detail-stamp\"><span class=\"stamp\">${checked_stamp(s.last_checked, now_ns)}</span><div class=\"small muted\">${s.offers} live offers · ${s.providers} providers</div></div></div>"
+    body.push("<section class=\"price-cards\" aria-label=\"Three prices to know\"><div class=\"price-card best\"><div class=\"k\">LOWEST LISTED</div><div class=\"v\">${low_text}</div><div class=\"sub\">per GPU-hour · on-demand</div>${lowest_who}</div><div class=\"price-card\"><div class=\"k\">CONFIRMED IN STOCK</div><div class=\"v\">${money(confirmed_price)}</div><div class=\"sub\">provider-reported availability</div>${confirmed_who}</div><div class=\"price-card\"><div class=\"k\">MARKET MEDIAN</div><div class=\"v\">${med_text}</div><div class=\"sub\">${s.providers} providers · two-stage median</div><div class=\"stamp\" style=\"margin-top:8px\">${checked_stamp(s.last_checked, now_ns)}</div></div></section>")
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">PRICE HISTORY</div><h2>Listed price trend</h2><p>Daily snapshots of lowest and median listed on-demand prices. <a href=\"/methodology\">How history works →</a> · <a href=\"/exports/gpu-history.csv?gpu=${esc(key)}&range=${esc(range)}\">Download CSV</a></p></div><div class=\"chips\" style=\"margin:0\">${range_tabs}</div></div>${chart_html}${table_html}</section>")
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">OFFERS</div><h2>Compare ${total_offers} live offer(s)</h2><p>Cheapest listed first. Outbound links go to the provider; prices are listed rates, not quotes.</p></div></div>${filter_form}${offer_pager}${offers_html}</section>")
+    body.push("<section class=\"section grid g2\"><div class=\"panel\"><div class=\"eyebrow\">SPECIFICATIONS</div><h3>${esc(m.architecture)} · ${esc(m.memory_type)}</h3><div class=\"kv\"><div><span>Vendor</span><span>${esc(m.vendor)}</span></div><div><span>Memory / GPU</span><span>${m.memory_per_gpu_gb ?? 0} GB</span></div><div><span>Memory bandwidth</span><span>${m.memory_bandwidth_gbs ?? 0} GB/s</span></div><div><span>TDP</span><span>${m.tdp_watts ?? 0} W</span></div><div><span>Form factor</span><span>${esc(m.form_factor)}</span></div><div><span>Release year</span><span>${m.release_year ?? 0}</span></div></div><p class=\"small\" style=\"margin-top:12px\">Use cases: ${esc(m.use_cases)}</p></div><div class=\"faq\"><div class=\"eyebrow\">QUESTIONS</div><details open><summary>How much does ${esc(m.marketing_name)} cost per hour?</summary><p>The lowest live listed on-demand price is ${low_text} per GPU-hour${lowest_provider} and the market median is ${med_text} across ${s.providers} providers. Prices change; check the timestamp on each row.</p></details><details><summary>Is the cheapest price guaranteed?</summary><p>No. These are listed prices from provider APIs, not quotes. Availability, taxes, regions and provider terms can change before checkout.</p></details><details><summary>How is the median calculated?</summary><p>We take each provider's median on-demand price first, then the median across providers so one provider with many configurations cannot dominate the number. Missing prices are never zero or estimates.</p></details><details><summary>How often are prices checked?</summary><p>Each provider has its own fetch cadence; every offer row shows when it was last seen in UTC. Stale offers are excluded from live comparisons.</p></details></div></section>")
+    if sim_n > 0u64 {
+        body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">ALTERNATIVES</div><h2>Similar GPUs</h2></div><a class=\"more\" href=\"/gpus\">All GPUs →</a></div><div class=\"grid g4\">${similar}</div></section>")
+    }
+
+    let offer_json = match s.lowest_usd_h {
+        .Some(v) => "\"offers\":{\"@type\":\"AggregateOffer\",\"priceCurrency\":\"USD\",\"lowPrice\":${fmt2(v)},\"offerCount\":${s.offers},\"availability\":\"https://schema.org/InStock\"},".clone(),
+        .None => "",
+    }
+    let jsonld = "{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"${esc(m.marketing_name)}\",\"brand\":{\"@type\":\"Brand\",\"name\":\"${esc(m.vendor)}\"},\"description\":\"${esc(m.summary)}\",${offer_json}\"url\":\"https://gpuvista.com/gpus/${esc(key)}\"}"
+    let page = layout("${m.marketing_name} price — GPUVista", "${m.marketing_name} cloud GPU price per hour across ${s.providers} providers. Lowest listed ${low_text}, median ${med_text}.", "/gpus/${key}", body, "GPUs")
+    Option<str>.Some(std.text.replace(page, "</head>", "<script type=\"application/ld+json\">${jsonld}</script></head>"))
+}
+
+
+pub fn render_providers(q_opt: Option<str>, country_opt: Option<str>, ptype_opt: Option<str>, api_opt: Option<str>, sort_opt: Option<str>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_ns = std.sys.Clock.wall().ns
+    let q = opt_str(q_opt)
+    let country = opt_str(country_opt)
+    let ptype = opt_str(ptype_opt)
+    let api_kind = opt_str(api_opt)
+    let sort_raw = opt_str(sort_opt)
+    let sort = if sort_raw.len() == 0u64 { "offers_desc" } else { sort_raw.clone() }
+    let ps = gpuvista.store.provider_summaries(nonempty(q.clone()), nonempty(country.clone()), nonempty(ptype.clone()), nonempty(api_kind.clone()), .Some(sort.clone()), 500, 0)?
+
+    let cards = ""
+    for p in ps {
+        let cc = p.country_code ?? "XX"
+        let href = p.website_url.clone()
+        cards.push("<div class=\"card provider-card\"><span class=\"monogram\" aria-hidden=\"true\">${esc(monogram(p.name))}</span><div style=\"flex:1;min-width:0\"><div class=\"name\"><a href=\"/providers/${esc(p.slug)}\"><b>${esc(p.name)}</b></a><span class=\"pill\">${esc(p.api_kind)}</span></div><div class=\"sub\">${esc(cc)} · ${esc(p.provider_type)} · ${esc(p.tier)}</div><div class=\"meta\">${p.offers} offers · ${p.gpu_models} GPU models · ${p.in_stock} in stock<br>from ${money(p.lowest_usd_h)} / GPU·hr</div><div class=\"stamp\" style=\"margin-top:6px\">${checked_stamp(p.last_success_at, now_ns)}</div><div class=\"chips\" style=\"margin:10px 0 0\"><a class=\"chip\" href=\"/providers/${esc(p.slug)}\">View offers →</a>${outbound_link(href, "Visit")}</div></div></div>")
+    }
+    let cards_html = if cards.len() == 0u64 {
+        "<div class=\"empty-state\"><b>No providers match these filters.</b> <a href=\"/providers\"><u>Reset filters</u></a>.</div>"
+    } else {
+        "<div class=\"grid g3\">${cards}</div>".clone()
+    }
+    let n = ps.len()
+    let all_ps = gpuvista.store.provider_summaries(.None, .None, .None, .None, .Some("name"), 500, 0)?
+    let ctry_vals: Vec<str> = []
+    let type_vals: Vec<str> = []
+    for ap in all_ps {
+        match ap.country_code { .Some(cc) => { if cc.len() > 0u64 && !ctry_vals.contains(cc.clone()) { ctry_vals.push(cc.clone()) } }, .None => () }
+        if !type_vals.contains(ap.provider_type.clone()) { type_vals.push(ap.provider_type.clone()) }
+    }
+    ctry_vals.sort()
+    type_vals.sort()
+    let ctry_opts = "<option value=\"\">Any country</option>"
+    for c in ctry_vals {
+        let sel = if country.eq(c) { " selected" } else { "" }
+        ctry_opts.push("<option value=\"${esc(c)}\"${sel}>${esc(c)}</option>")
+    }
+    let type_opts = "<option value=\"\">Any type</option>"
+    for tv in type_vals {
+        let sel = if ptype.eq(tv) { " selected" } else { "" }
+        let label = if tv.eq("neocloud") { "Neocloud" } else if tv.eq("marketplace") { "Marketplace" } else if tv.eq("cloud") { "Cloud" } else { tv.clone() }
+        type_opts.push("<option value=\"${esc(tv)}\"${sel}>${esc(label)}</option>")
+    }
+    let api_opts = "<option value=\"\">Any API</option>"
+    let api_sel1 = if api_kind.eq("keyless_json") { " selected" } else { "" }
+    let api_sel2 = if api_kind.eq("keyed_json") { " selected" } else { "" }
+    let api_sel3 = if api_kind.eq("html_sidecar") { " selected" } else { "" }
+    api_opts.push("<option value=\"keyless_json\"${api_sel1}>Keyless JSON</option><option value=\"keyed_json\"${api_sel2}>Keyed JSON</option><option value=\"html_sidecar\"${api_sel3}>HTML (sidecar)</option>")
+    let s_opts = ""
+    let s_vals = ["offers_desc", "gpu_models_desc", "price_asc", "name"]
+    let s_labels = ["Most offers", "Most GPU models", "Lowest from-price", "Name A–Z"]
+    for si in 0..4u64 {
+        let sel = if sort.eq(s_vals[si]) { " selected" } else { "" }
+        s_opts.push("<option value=\"${s_vals[si]}\"${sel}>${s_labels[si]}</option>")
+    }
+    let form = "<form class=\"filter-bar\" method=\"get\" action=\"/providers\"><div class=\"frow\"><label class=\"f\">Search<input type=\"search\" name=\"q\" value=\"${esc(q)}\" placeholder=\"Provider name\"></label><label class=\"f\">Country<select name=\"country\">${ctry_opts}</select></label><label class=\"f\">Type<select name=\"provider_type\">${type_opts}</select></label><label class=\"f\">API<select name=\"api_kind\">${api_opts}</select></label><label class=\"f\">Sort<select name=\"sort\">${s_opts}</select></label><div class=\"factions\"><button class=\"btn\" type=\"submit\">Apply filters</button><a class=\"btn-ghost\" href=\"/providers\">Reset</a></div></div></form>"
+    let gaps = gpuvista.store.provider_gaps(3)?
+    let gap_html = ""
+    if gaps.len() == 0u64 {
+        gap_html.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">VALUE VS MEDIAN</div><h2>Provider gap vs market median</h2><p>We only rank providers when they price at least 3 comparable GPU models.</p></div></div><div class=\"empty-state\">Not enough comparable models yet to rank providers fairly. No gap is estimated.</div></section>")
+    } else {
+        let grs = ""
+        for g in gaps {
+            let cls = if g.gap_pct < 0.0 { "gain" } else if g.gap_pct > 0.0 { "loss" } else { "" }
+            let label = if g.gap_pct < 0.0 { "${pct_label(g.gap_pct)} below median".clone() } else if g.gap_pct > 0.0 { "${pct_label(g.gap_pct)} above median".clone() } else { "at median" }
+            grs.push("<tr><td><a href=\"/providers/${esc(g.provider_slug)}\"><b>${esc(g.provider_name)}</b></a></td><td class=\"num\">${g.comparable_models}</td><td class=\"num ${cls}\">${label}</td></tr>")
+        }
+        gap_html.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">VALUE VS MEDIAN</div><h2>Provider gap vs market median</h2><p>Typical gap between a provider's prices and the market median across its comparable GPU models. Negative = cheaper than median. Shown only at 3+ models.</p></div></div><div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">Provider</th><th scope=\"col\">Comparable models</th><th scope=\"col\">Typical gap</th></tr></thead><tbody>${grs}</tbody></table></div></section>")
+    }
+
+    let body = "<div class=\"eyebrow\">PROVIDER DIRECTORY</div><h1>Cloud GPU providers</h1><p class=\"lede\">87 GPU clouds — 37 keyless JSON APIs, 7 keyed JSON APIs and 43 static HTML pricing pages read through an isolated browser sidecar. Every provider page shows live offers, coverage and the last time we checked.</p><div class=\"section\">${form}<div class=\"result-meta\"><span class=\"stamp\">${n} provider(s) shown</span><span class=\"stamp\">JSON APIs + isolated browser HTML extraction</span></div>${cards_html}</div>${gap_html}"
+    layout("GPU cloud providers — GPUVista", "Browse 87 cloud GPU providers tracked via JSON APIs and static HTML pricing pages, with offers, coverage and checked timestamps.", "/providers", body, "Providers")
+}
+
+
+pub fn render_provider(slug: str, page_opt: Option<str>) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(p) = gpuvista.store.provider_summary_by_slug(slug.clone())? else { return .None }
+    let now_ns = std.sys.Clock.wall().ns
+    let page_in = parse_page(page_opt)
+    let per_page: u64 = 50u64
+    let total_offers = gpuvista.store.count_offers_filtered(.None, .Some(slug.clone()), .None, .Some("all"), .None, .None)?
+    let pages: u64 = if total_offers == 0 { 1u64 } else { (total_offers.to_u64() + per_page - 1u64) / per_page }
+    let page: u64 = if page_in > pages { pages } else { page_in }
+    let offset: u64 = (page - 1u64) * per_page
+    let offers = gpuvista.store.list_offers_filtered(.None, .Some(slug.clone()), .None, .None, .Some("all"), .None, .None, .None, .Some("price_asc"), per_page.to_i64(), offset.to_i64())?
+    let rows = ""
+    for o in offers {
+        let gpu_link = match o.gpu_model_key {
+            .Some(g) => "<a href=\"/gpus/${esc(g)}\"><b>${esc(o.config_label)}</b></a><div class=\"stamp\">${esc(g)}</div>",
+            .None => "<b>${esc(o.config_label)}</b><div class=\"stamp\">unmapped GPU label</div>".clone(),
+        }
+        rows.push("<tr><td>${gpu_link}</td><td><span class=\"marker price-cell\">${money(o.per_gpu_usd_h)}</span></td><td>${billing_label(o.billing)}</td><td>${stock_badge(o)}<div class=\"stamp\">${checked_stamp(.Some(o.last_seen_at.clone()), now_ns)}</div></td><td class=\"hide-sm\">${esc(o.region_label ?? o.country_code ?? "—")}</td><td>${outbound_link(offer_href(o), "Rent")}</td></tr>")
+    }
+    let offers_html = if total_offers == 0 {
+        "<div class=\"empty-state\"><b>No live priced offers currently listed.</b> The provider may be temporarily unavailable or publishes prices without a usable USD rate; check back after the next scheduled fetch.</div>"
+    } else {
+        "<div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">Configuration</th><th scope=\"col\">Per GPU/hr</th><th scope=\"col\">Billing</th><th scope=\"col\">Stock · checked</th><th scope=\"col\" class=\"hide-sm\">Region</th><th scope=\"col\"></th></tr></thead><tbody>${rows}</tbody></table></div>".clone()
+    }
+    let pager = ""
+    if pages > 1u64 {
+        pager.push("<nav class=\"pager\" aria-label=\"Offer pagination\">")
+        if page > 1u64 { pager.push("<a class=\"btn-ghost\" href=\"/providers/${esc(slug)}?page=${page - 1u64}\">← Previous</a>") }
+        pager.push("<span class=\"stamp\">Page ${page} of ${pages} · ${offers.len()} of ${total_offers} offers</span>")
+        if page < pages { pager.push("<a class=\"btn-ghost\" href=\"/providers/${esc(slug)}?page=${page + 1u64}\">Next →</a>") }
+        pager.push("</nav>")
+    }
+    let cc = p.country_code ?? "XX"
+    let href = p.website_url.clone()
+    let fetch_note = match p.last_error {
+        .Some(e) => if e.len() > 0u64 { "<span class=\"pill\">last fetch error</span>" } else { "" },
+        .None => "",
+    }
+    let body = "<nav class=\"crumbs\" aria-label=\"Breadcrumb\"><a href=\"/\">Home</a> / <a href=\"/providers\">Providers</a> / <span>${esc(p.name)}</span></nav><div class=\"detail-head\"><div><div class=\"eyebrow\">PROVIDER · ${esc(cc)} · ${esc(p.provider_type)}</div><h1>${esc(p.name)}</h1><p class=\"lede\">${esc(p.tier)} provider tracked via ${esc(p.api_kind)}. Prices are listed rates, not quotes.</p><div class=\"chips\"><a class=\"chip on\" href=\"${esc(href)}\" target=\"_blank\" rel=\"noopener noreferrer\">Visit provider ↗</a><span class=\"chip\">${esc(p.slug)}</span>${fetch_note}</div></div><div class=\"detail-stamp\"><span class=\"stamp\">${checked_stamp(p.last_success_at, now_ns)}</span><div class=\"small muted\">${p.last_row_count ?? 0} priced rows on last fetch</div></div></div><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Live offers</div><div class=\"v\">${p.offers}</div></div><div class=\"stat\"><div class=\"k\">GPU models</div><div class=\"v\">${p.gpu_models}</div></div><div class=\"stat\"><div class=\"k\">In stock</div><div class=\"v\">${p.in_stock}</div></div><div class=\"stat\"><div class=\"k\">Lowest from</div><div class=\"v\">${money(p.lowest_usd_h)}</div></div></div><section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">OFFERS</div><h2>Live GPU prices at ${esc(p.name)}</h2><p>All live priced configurations, cheapest first. Totals include unmapped/unpriced configs excluded from the price index.</p></div><span class=\"stamp\">${total_offers} offer(s)</span></div>${offers_html}${pager}</section>"
+    .Some(layout("${p.name} GPU prices — GPUVista", "${p.name} GPU cloud pricing tracked via its pricing adapter: ${p.offers} live offers across ${p.gpu_models} GPU models.", "/providers/${slug}", body, "Providers"))
+}
+
+pub fn render_compare(gpus: Option<str>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_ns = std.sys.Clock.wall().ns
+    let selected: Vec<str> = []
+    match gpus {
+        .Some(param) => {
+            for part in std.text.split(param, ",") {
+                let t = std.text.trim(part)
+                if t.len() > 0u64 && selected.len() < 4u64 && !selected.contains(t.clone()) {
+                    selected.push(t.clone())
+                }
+            }
+        }
+        .None => (),
+    }
+    let all = gpuvista.store.gpu_summaries(.None, .None, .None, .None, .None, .Some("price_asc"), 500, 0)?
+    let valid: Vec<str> = []
+    let invalid: Vec<str> = []
+    for k in selected {
+        match find_summary(all.clone(), k.clone()) {
+            .Some(_) => valid.push(k.clone()),
+            .None => invalid.push(k.clone()),
+        }
+    }
+
+    let picker = ""
+    for s in all {
+        if !valid.contains(s.model_key.clone()) && s.offers > 0 {
+            let nk = valid.clone()
+            if nk.len() < 4u64 {
+                nk.push(s.model_key.clone())
+                picker.push("<a class=\"chip\" href=\"${compare_url(nk)}\">+ ${esc(s.marketing_name)}</a>")
+            }
+        }
+    }
+
+    let body = "<div class=\"eyebrow\">COMPARE</div><h1>Compare GPU prices</h1><p class=\"lede\">Pick 2–4 GPU models and compare lowest listed prices, market medians, coverage, specs and freshness side by side. Share the URL — the selection lives in the link.</p>"
+    if invalid.len() > 0u64 {
+        let inv = ""
+        for k in invalid { inv.push("<code>${esc(k)}</code> ") }
+        body.push("<div class=\"empty-state\">Ignored unknown GPU key(s): ${inv}</div>")
+    }
+    if valid.len() == 0u64 {
+        body.push("<div class=\"section\"><div class=\"empty-state\"><b>Pick a GPU to start.</b> Choose one below or search the catalog, then add up to four models.</div><div class=\"quick-chips\">${picker}</div></div>")
+    } else {
+        let sel_chips = ""
+        for ki in 0..valid.len() {
+            let k = valid[ki].clone()
+            let rest: Vec<str> = []
+            for ri in 0..valid.len() {
+                if ri != ki { rest.push(valid[ri].clone()) }
+            }
+            let nm = match find_summary(all.clone(), k.clone()) { .Some(s) => s.marketing_name.clone(), .None => k.clone() }
+            sel_chips.push("<a class=\"chip on\" href=\"${compare_url(rest)}\">${esc(nm)} ×</a>")
+        }
+        body.push("<div class=\"compare-tray\"><span class=\"stamp\">SELECTED · ${valid.len()}/4</span>${sel_chips}<span class=\"spacer\"></span><label class=\"sr-only\" for=\"compare-share\">Shareable compare URL</label><input id=\"compare-share\" class=\"share-input\" readonly value=\"https://gpuvista.com${compare_url(valid)}\"></div>")
+        let heads = "<th scope=\"col\">Spec</th>"
+        let r_name = "<td>GPU</td>"
+        let r_mem = "<td>Memory / GPU</td>"
+        let r_arch = "<td>Architecture</td>"
+        let r_class = "<td>Class</td>"
+        let r_year = "<td>Release year</td>"
+        let r_bw = "<td>Memory bandwidth</td>"
+        let r_tdp = "<td>TDP</td>"
+        let r_low = "<td>Lowest listed</td>"
+        let r_med = "<td>Market median</td>"
+        let r_prov = "<td>Providers</td>"
+        let r_instock = "<td>In-stock offers</td>"
+        let r_check = "<td>Checked</td>"
+        let r_cta = "<td>Offers</td>"
+        for k in valid {
+            let .Some(s) = find_summary(all.clone(), k.clone()) else { continue }
+            let .Some(m) = model_info(k.clone())? else { continue }
+            heads.push("<th scope=\"col\"><a href=\"/gpus/${esc(k)}\">${esc(s.marketing_name)}</a></th>")
+            r_name.push("<td><a href=\"/gpus/${esc(k)}\"><b>${esc(s.marketing_name)}</b></a></td>")
+            r_mem.push("<td class=\"num\">${m.memory_per_gpu_gb ?? 0} GB ${esc(m.memory_type)}</td>")
+            r_arch.push("<td>${esc(m.architecture)}</td>")
+            r_class.push("<td>${esc(m.gpu_class)}</td>")
+            r_year.push("<td class=\"num\">${m.release_year ?? 0}</td>")
+            r_bw.push("<td class=\"num\">${m.memory_bandwidth_gbs ?? 0} GB/s</td>")
+            r_tdp.push("<td class=\"num\">${m.tdp_watts ?? 0} W</td>")
+            r_low.push("<td><span class=\"marker price-cell\">${money(s.lowest_usd_h)}</span></td>")
+            r_med.push("<td class=\"num price-cell\">${money(s.median_usd_h)}</td>")
+            r_prov.push("<td class=\"num\">${s.providers}</td>")
+            r_instock.push("<td class=\"num\">${s.in_stock}</td>")
+            r_check.push("<td><span class=\"stamp\">${checked_stamp(s.last_checked, now_ns)}</span></td>")
+            r_cta.push("<td><a class=\"btn-ghost\" href=\"/gpus/${esc(k)}\">See offers →</a></td>")
+        }
+        body.push("<div class=\"section table-scroll\"><table class=\"ledger compare-table\"><caption class=\"sr-only\">GPU comparison table</caption><thead><tr>${heads}</tr></thead><tbody><tr>${r_name}</tr><tr>${r_low}</tr><tr>${r_med}</tr><tr>${r_prov}</tr><tr>${r_instock}</tr><tr>${r_check}</tr><tr>${r_mem}</tr><tr>${r_arch}</tr><tr>${r_class}</tr><tr>${r_year}</tr><tr>${r_bw}</tr><tr>${r_tdp}</tr><tr>${r_cta}</tr></tbody></table></div>")
+        // Visual lowest-price compare bars (accessible; same data as table).
+        let max_low: f64 = 0.0
+        for k in valid.clone() {
+            let .Some(s_row) = find_summary(all.clone(), k.clone()) else { continue }
+            match s_row.lowest_usd_h { .Some(v) => if v > max_low { max_low = v }, .None => () }
+        }
+        let bars = "<div class=\"compare-bars\" role=\"img\" aria-label=\"Lowest listed price comparison bar chart\">"
+        if max_low > 0.0 {
+            for k in valid.clone() {
+                let .Some(s_row) = find_summary(all.clone(), k.clone()) else { continue }
+                let v = s_row.lowest_usd_h ?? 0.0
+                let pct: u64 = if max_low > 0.0 { ((v / max_low) * 100.0).to_u64() } else { 0u64 }
+                bars.push("<div class=\"compare-bar-row\"><span class=\"compare-bar-label\">${esc(s_row.marketing_name)}</span><span class=\"compare-bar-track\"><span class=\"compare-bar-fill\" style=\"width:${pct}%\"></span></span><span class=\"compare-bar-val num\">${money(s_row.lowest_usd_h)}</span></div>")
+            }
+        } else {
+            bars.push("<p class=\"small muted\">No live lowest price available to chart.</p>")
+        }
+        bars.push("</div>")
+        body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">PRICE BAR</div><h2>Lowest listed price comparison</h2></div></div>${bars}</section>")
+        if valid.len() < 4u64 {
+            body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">ADD ANOTHER</div><h2>Add up to ${4u64 - valid.len()} more GPU(s)</h2></div></div><div class=\"quick-chips\">${picker}</div></section>")
+        } else {
+            body.push("<p class=\"small muted\" style=\"margin-top:14px\">Maximum 4 GPUs selected. Remove one above to swap.</p>")
+        }
+    }
+    layout("Compare GPU prices — GPUVista", "Compare up to four cloud GPU models side by side: lowest listed price, market median, coverage, specs and checked timestamps.", "/compare", body, "Compare")
+}
+
+
+pub fn render_calculator(gpu: Option<str>, count: Option<str>, hours: Option<str>, days: Option<str>, billing: Option<str>, provider: Option<str>, tab: Option<str>, buy_price: Option<str>, kwh: Option<str>, years: Option<str>, residual: Option<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let all = gpuvista.store.gpu_summaries(.None, .None, .None, .None, .None, .Some("name"), 500, 0)?
+    let chosen_raw = opt_str(gpu)
+    let chosen = if chosen_raw.len() == 0u64 { "h100-80gb" } else { chosen_raw.clone() }
+    let .Some(summary) = find_summary(all.clone(), chosen.clone()) else { return Option<str>.None }
+    let chosen = summary.model_key.clone()
+    let n = parse_f64_def(count, 1.0, 1.0, 64.0)
+    let hpd = parse_f64_def(hours, 24.0, 1.0, 24.0)
+    let dpw = parse_f64_def(days, 7.0, 1.0, 7.0)
+    let tab_raw = opt_str(tab)
+    let tab = if tab_raw.eq("buy") { "buy" } else { "rent" }
+    let billing_raw = opt_str(billing)
+    let billing_sel = if billing_raw.len() == 0u64 { "on_demand" } else { billing_raw.clone() }
+    let prov_sel = opt_str(provider)
+    let buy_p = parse_f64_def(buy_price, 25000.0, 1.0, 1.0e9)
+    let kwh_p = parse_f64_def(kwh, 0.12, 0.0, 100.0)
+    let yrs = parse_f64_def(years, 3.0, 0.5, 10.0)
+    let res_pct = parse_f64_def(residual, 25.0, 0.0, 90.0)
+    let tdp = parse_f64_def(.Some("${summary.tdp_watts ?? 300}"), 300.0, 1.0, 2000.0)
+
+    // Monthly hours use the 720-hour / 30-day month convention: 24×7×4.285714 = 720.
+    let month_hours = hpd * dpw * (720.0 / 168.0)
+    let billing_for_filter: Option<str> = if billing_sel.eq("any") { Option<str>.None } else { nonempty(billing_sel.clone()) }
+    let rate: Option<f64> = .None
+    let rate_label = "market median on-demand"
+    if prov_sel.len() > 0u64 || (billing_sel.len() > 0u64 && !billing_sel.eq("on_demand") && !billing_sel.eq("any")) {
+        let cheapest = gpuvista.store.list_offers_filtered(.Some(chosen.clone()), nonempty(prov_sel.clone()), billing_for_filter, .None, .Some("hide_sold_out"), .None, .None, .None, .Some("price_asc"), 1, 0)?
+        if cheapest.len() > 0u64 {
+            rate = cheapest[0].per_gpu_usd_h
+            rate_label = "cheapest matching live offer"
+        } else {
+            rate = summary.median_usd_h
+            rate_label = "market median (no offer matched filters)"
+        }
+    } else {
+        rate = summary.median_usd_h
+    }
+    let lowest_live = gpuvista.store.list_offers_filtered(.Some(chosen.clone()), .None, .Some("on_demand"), .None, .Some("hide_sold_out"), .None, .None, .None, .Some("price_asc"), 1, 0)?
+    let lowest_rate: Option<f64> = if lowest_live.len() > 0u64 { lowest_live[0].per_gpu_usd_h } else { Option<f64>.None }
+
+    let monthly_hours_str = fmt1(month_hours)
+    let rate_text = money(rate)
+    let monthly_rent = match rate { .Some(r) => Option<f64>.Some(r * n * month_hours), .None => Option<f64>.None }
+    let yearly_rent = match monthly_rent { .Some(v) => Option<f64>.Some(v * 12.0), .None => Option<f64>.None }
+    let lowest_monthly = match lowest_rate { .Some(r) => Option<f64>.Some(r * n * month_hours), .None => Option<f64>.None }
+
+    let gpu_options = ""
+    for s in all {
+        let sel = if s.model_key.eq(chosen) { " selected" } else { "" }
+        gpu_options.push("<option value=\"${esc(s.model_key)}\"${sel}>${esc(s.marketing_name)} (${s.memory_per_gpu_gb ?? 0} GB)</option>")
+    }
+    let prov_opts = "<option value=\"\">Any provider (market-wide)</option>"
+    let ps = gpuvista.store.provider_summaries(.None, .None, .None, .None, .Some("name"), 200, 0)?
+    for p in ps {
+        let sel = if p.slug.eq(prov_sel) { " selected" } else { "" }
+        prov_opts.push("<option value=\"${esc(p.slug)}\"${sel}>${esc(p.name)}</option>")
+    }
+    let b_vals = ["on_demand", "spot", "reserved", "any"]
+    let b_labels = ["On-demand", "Spot", "Reserved", "Any billing"]
+    let bill_opts = ""
+    for bi in 0..4u64 {
+        let sel = if billing_sel.eq(b_vals[bi]) { " selected" } else { "" }
+        bill_opts.push("<option value=\"${b_vals[bi]}\"${sel}>${b_labels[bi]}</option>")
+    }
+    let qs_common = calculator_query(chosen.clone(), "${n}", "${hpd}", "${dpw}", billing_sel.clone(), prov_sel.clone(), "rent", "${buy_p}", "${kwh_p}", "${yrs}", "${res_pct}")
+    let share_url = "https://gpuvista.com${qs_common}"
+
+    let body = "<div class=\"eyebrow\">CALCULATOR</div><h1>GPU cost calculator</h1><p class=\"lede\">Estimate rental spend from live listed prices, or compare renting with buying over several years. Every estimate uses our 720-hour / 30-day month convention.</p><div class=\"calc-tabs\"><a class=\"chip ${if tab.eq("rent") { "on" } else { "" }}\" href=\"/calculator?tab=rent&gpu=${esc(chosen)}&count=${esc(fmt0(n))}&hours=${esc(fmt1(hpd))}&days=${esc(fmt1(dpw))}\">Rent cost</a><a class=\"chip ${if tab.eq("buy") { "on" } else { "" }}\" href=\"/calculator?tab=buy&gpu=${esc(chosen)}&count=${esc(fmt0(n))}&hours=${esc(fmt1(hpd))}&days=${esc(fmt1(dpw))}&buy_price=${esc(fmt0(buy_p))}&kwh=${esc(fmt2(kwh_p))}&years=${esc(fmt1(yrs))}&residual=${esc(fmt0(res_pct))}\">Rent vs buy</a></div>"
+    if tab.eq("rent") {
+        body.push("<form class=\"filter-bar\" method=\"get\" action=\"/calculator\"><input type=\"hidden\" name=\"tab\" value=\"rent\"><div class=\"frow\"><label class=\"f\">GPU model<select name=\"gpu\">${gpu_options}</select></label><label class=\"f\">GPU count<input name=\"count\" inputmode=\"numeric\" value=\"${esc(fmt0(n))}\"></label><label class=\"f\">Hours / day<input name=\"hours\" inputmode=\"decimal\" value=\"${esc(fmt1(hpd))}\"></label><label class=\"f\">Days / week<input name=\"days\" inputmode=\"decimal\" value=\"${esc(fmt1(dpw))}\"></label><label class=\"f\">Billing<select name=\"billing\">${bill_opts}</select></label><label class=\"f\">Provider<select name=\"provider\">${prov_opts}</select></label><div class=\"factions\"><button class=\"btn\" type=\"submit\">Calculate</button></div></div></form>")
+        body.push("<div class=\"section grid g2\"><div class=\"panel ink\"><div class=\"eyebrow\">ESTIMATE · RENT</div><h2>${esc(summary.marketing_name)}</h2><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Rate used</div><div class=\"v\">${rate_text}</div><div class=\"stamp\">${rate_label}</div></div><div class=\"stat\"><div class=\"k\">Hours / month</div><div class=\"v\">${monthly_hours_str}</div><div class=\"stamp\">720h = 30 days</div></div><div class=\"stat\"><div class=\"k\">Monthly cost</div><div class=\"v\">${money(monthly_rent)}</div><div class=\"stamp\">${fmt0(n)} × GPU</div></div><div class=\"stat\"><div class=\"k\">Yearly cost</div><div class=\"v\">${money(yearly_rent)}</div><div class=\"stamp\">12 months</div></div></div><p class=\"small muted\">Rates are listed prices, not quotes. Monthly = rate × GPU count × ${monthly_hours_str} hours (720h month convention). Taxes, egress, storage and provider-specific minimums are excluded.</p><label class=\"f\" style=\"margin-top:12px\">Shareable URL<input readonly class=\"share-input\" value=\"${esc(share_url)}\"></label></div><div class=\"panel\"><div class=\"eyebrow\">LOWEST LIVE COMPARISON</div><h3>Lowest listed on-demand offer</h3><p class=\"small muted\">If you rent the cheapest live on-demand configuration currently listed for ${esc(summary.marketing_name)} instead of paying the median:</p><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Lowest rate</div><div class=\"v\">${money(lowest_rate)}</div></div><div class=\"stat\"><div class=\"k\">Monthly at lowest</div><div class=\"v\">${money(lowest_monthly)}</div></div></div><p class=\"small muted\">The lowest live offer may be a specific region, configuration or limited-stock listing. Check the <a href=\"/gpus/${esc(chosen)}\" style=\"color:var(--signal)\">offers table</a> and timestamp before relying on it.</p></div></div>")
+    } else {
+        let buy_total = buy_p * n
+        let monthly_elec = (tdp / 1000.0) * month_hours * n * kwh_p
+        let yearly_elec = monthly_elec * 12.0
+        let total_elec = yearly_elec * yrs
+        let residual_val = buy_total * (res_pct / 100.0)
+        let buy_net = buy_total + total_elec - residual_val
+        let rent_total = match monthly_rent { .Some(v) => v * 12.0 * yrs, .None => 0.0 }
+        let has_rate = rate is .Some(_)
+        let diff_vs_rent = buy_net - rent_total
+        let diff_text = if !has_rate { "—" } else if diff_vs_rent < 0.0 { "${money(.Some(-diff_vs_rent))} cheaper to buy".clone() } else { "${money(.Some(diff_vs_rent))} cheaper to rent".clone() }
+        let be_months: Option<f64> = match monthly_rent {
+            .Some(mr) => {
+                let denom = mr - monthly_elec
+                if denom > 0.0 && buy_total > residual_val { Option<f64>.Some((buy_total - residual_val) / denom) } else { Option<f64>.None }
+            }
+            .None => Option<f64>.None,
+        }
+        let be_text = match be_months {
+            .Some(m) => if m > yrs * 12.0 { "Longer than ${fmt1(yrs)}-year horizon".clone() } else { "${fmt0(m)} months".clone() },
+            .None => "Not reached at this rent rate",
+        }
+        body.push("<form class=\"filter-bar\" method=\"get\" action=\"/calculator\"><input type=\"hidden\" name=\"tab\" value=\"buy\"><div class=\"frow\"><label class=\"f\">GPU model<select name=\"gpu\">${gpu_options}</select></label><label class=\"f\">GPU count<input name=\"count\" inputmode=\"numeric\" value=\"${esc(fmt0(n))}\"></label><label class=\"f\">Hours / day<input name=\"hours\" inputmode=\"decimal\" value=\"${esc(fmt1(hpd))}\"></label><label class=\"f\">Days / week<input name=\"days\" inputmode=\"decimal\" value=\"${esc(fmt1(dpw))}\"></label><label class=\"f\">Buy price / GPU ($)<input name=\"buy_price\" inputmode=\"decimal\" value=\"${esc(fmt0(buy_p))}\"></label><label class=\"f\">Electricity $/kWh<input name=\"kwh\" inputmode=\"decimal\" value=\"${esc(fmt2(kwh_p))}\"></label><label class=\"f\">Years<input name=\"years\" inputmode=\"decimal\" value=\"${esc(fmt1(yrs))}\"></label><label class=\"f\">Residual after years (%)<input name=\"residual\" inputmode=\"decimal\" value=\"${esc(fmt0(res_pct))}\"></label><label class=\"f\">Billing<select name=\"billing\">${bill_opts}</select></label><label class=\"f\">Provider<select name=\"provider\">${prov_opts}</select></label><div class=\"factions\"><button class=\"btn\" type=\"submit\">Compare</button></div></div></form>")
+        body.push("<div class=\"section\"><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Rent total · ${fmt1(yrs)}y</div><div class=\"v\">${if has_rate { money(.Some(rent_total)) } else { "—" }}</div><div class=\"stamp\">${rate_text} rate</div></div><div class=\"stat\"><div class=\"k\">Buy net cost</div><div class=\"v\">${money(.Some(buy_net))}</div><div class=\"stamp\">hardware + power − residual</div></div><div class=\"stat\"><div class=\"k\">Break-even</div><div class=\"v\" style=\"font-size:20px\">${be_text}</div><div class=\"stamp\">simple payback</div></div><div class=\"stat\"><div class=\"k\">Difference</div><div class=\"v\" style=\"font-size:18px\">${diff_text}</div><div class=\"stamp\">buy net vs rent</div></div></div>")
+        body.push("<div class=\"grid g2 section\"><div class=\"panel\"><div class=\"eyebrow\">BUY ASSUMPTIONS</div><div class=\"kv\"><div><span>Hardware (${fmt0(n)} × ${esc(summary.marketing_name)})</span><span>${money(.Some(buy_total))}</span></div><div><span>Power draw</span><span>${fmt0(tdp)} W / GPU</span></div><div><span>Electricity / month</span><span>${money(.Some(monthly_elec))}</span></div><div><span>Electricity · ${fmt1(yrs)} years</span><span>${money(.Some(total_elec))}</span></div><div><span>Residual value (${fmt0(res_pct)}%)</span><span>− ${money(.Some(residual_val))}</span></div><div><span>Net cost of buying</span><span>${money(.Some(buy_net))}</span></div></div></div><div class=\"panel\"><div class=\"eyebrow\">RENT ASSUMPTIONS</div><div class=\"kv\"><div><span>Rate used</span><span>${rate_text} / GPU·hr</span></div><div><span>Monthly hours</span><span>${monthly_hours_str} h</span></div><div><span>Monthly rent</span><span>${if has_rate { money(monthly_rent) } else { "—" }}</span></div><div><span>Rent · ${fmt1(yrs)} years</span><span>${if has_rate { money(.Some(rent_total)) } else { "—" }}</span></div></div><p class=\"small muted\" style=\"margin-top:12px\">This is a simplified total-cost estimate, not financial advice. Buying also needs networking, storage, failures, maintenance, spare capacity, taxes and depreciation risk that are not modelled here. Residual percentages are assumptions you control.</p></div></div>")
+        body.push("<label class=\"f\" style=\"margin-top:8px\">Shareable URL<input readonly class=\"share-input\" value=\"https://gpuvista.com${calculator_query(chosen.clone(), fmt0(n), fmt1(hpd), fmt1(dpw), billing_sel.clone(), prov_sel.clone(), "buy", fmt0(buy_p), fmt2(kwh_p), fmt1(yrs), fmt0(res_pct))}\"></label></div>")
+    }
+    Option<str>.Some(layout("GPU cost & rent-vs-buy calculator — GPUVista", "Estimate monthly and yearly GPU rental cost from live median prices, and compare renting with buying including electricity and residual value.", "/calculator", body, "Calculator"))
+}
+
+pub fn render_calculator_not_found(chosen: str) -> str {
+    let body = "<div class=\"eyebrow\">CALCULATOR</div><h1>GPU cost calculator</h1><div class=\"empty-state\"><b>Unknown GPU model “${esc(chosen)}”.</b> <a href=\"/calculator\"><u>Reset calculator</u></a> or pick a model from the <a href=\"/gpus\"><u>GPU catalog</u></a>.</div>"
+    layout("GPU cost calculator — GPUVista", "Estimate GPU rental cost from live median hourly prices.", "/calculator", body, "Calculator")
+}
+
+
+priv fn mover_table(rows: Vec<gpuvista.store.MoverRow>, empty_text: str) -> str {
+    if rows.len() == 0u64 {
+        return "<div class=\"empty-state\">${empty_text}</div>".clone()
+    }
+    let trs = ""
+    for m in rows {
+        let cls = if m.pct_change < 0.0 { "gain" } else if m.pct_change > 0.0 { "loss" } else { "" }
+        trs.push("<tr><td><a href=\"/gpus/${esc(m.gpu_model_key)}\"><b>${esc(m.marketing_name)}</b></a></td><td class=\"num\">${money(.Some(m.old_median_usd_h))} → ${money(.Some(m.new_median_usd_h))}</td><td class=\"num ${cls}\">${pct_label(m.pct_change)}</td><td class=\"hide-sm stamp\">${esc(m.base_day)} → ${esc(m.latest_day)}</td></tr>")
+    }
+    "<div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">GPU</th><th scope=\"col\">Median move</th><th scope=\"col\">Change</th><th scope=\"col\" class=\"hide-sm\">Window</th></tr></thead><tbody>${trs}</tbody></table></div>".clone()
+}
+
+pub fn render_market(gpu: Option<str>, range: Option<str>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_ns = std.sys.Clock.wall().ns
+    let latest = gpuvista.store.latest_snapshots()?
+    let counts = gpuvista.store.market_counts()?
+    let as_of: Option<str> = .None
+    let med_vals: Vec<f64> = []
+    for s in latest {
+        match as_of {
+            .Some(d) => if s.day > d { as_of = .Some(s.day.clone()) },
+            .None => as_of = .Some(s.day.clone()),
+        }
+        if s.median_usd_h is .Some(m) { med_vals.push(m) }
+    }
+    let index_med = gpuvista.domain.median_f64(mut med_vals)
+    let movers7 = gpuvista.store.market_movers(7, 8)?
+    let movers30 = gpuvista.store.market_movers(30, 8)?
+    let summaries = gpuvista.store.gpu_summaries(.None, .None, .None, .None, .None, .Some("price_asc"), 500, 0)?
+
+    let featured = opt_str(gpu)
+    let featured_key = if featured.len() == 0u64 { "h100-80gb" } else { featured.clone() }
+    let featured_name = match find_summary(summaries.clone(), featured_key.clone()) {
+        .Some(fs) => fs.marketing_name.clone(),
+        .None => featured_key.clone(),
+    }
+    let rng = opt_str(range)
+    let rng_sel = if rng.len() == 0u64 { "6m" } else { rng.clone() }
+    let snaps = gpuvista.store.snapshot_rows(featured_key.clone(), range_days_web(.Some(rng_sel.clone())))?
+    let chart_html = history_line_chart(snaps, featured_name.clone())
+
+    let gp_rows = ""
+    for s in summaries {
+        let avail = gpuvista.store.availability_pct(s.model_key.clone(), 90)?
+        let avail_txt = match avail { .Some(v) => "${fmt0(v)}%".clone(), .None => "—" }
+        gp_rows.push("<tr><td><a href=\"/gpus/${esc(s.model_key)}\"><b>${esc(s.marketing_name)}</b></a><div class=\"stamp\">${esc(s.vendor)} · ${s.memory_per_gpu_gb ?? 0} GB</div></td><td><span class=\"marker price-cell\">${money(s.lowest_usd_h)}</span></td><td class=\"num\">${money(s.median_usd_h)}</td><td class=\"num\">${s.providers}</td><td class=\"num\">${s.in_stock} / ${s.offers}</td><td class=\"num\">${avail_txt}</td><td class=\"hide-sm\"><span class=\"stamp\">${checked_stamp(s.last_checked, now_ns)}</span></td></tr>")
+    }
+
+    let as_of_txt = match as_of { .Some(d) => d.clone(), .None => "no snapshots yet" }
+    let body = "<div class=\"eyebrow\">MARKET · LISTED PRICE INDEX</div><h1>GPU market pulse</h1><p class=\"lede\">A median listed-price index across tracked GPU models, with daily-snapshot movers and availability history. We measure listed API prices — not executed trades.</p><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Index median</div><div class=\"v\">${money(index_med)}</div><div class=\"stamp\">equal-weight GPU medians · ${as_of_txt}</div></div><div class=\"stat\"><div class=\"k\">GPU models</div><div class=\"v\">${counts.gpus_tracked}</div></div><div class=\"stat\"><div class=\"k\">Live offers</div><div class=\"v\">${counts.offers_tracked}</div></div><div class=\"stat\"><div class=\"k\">Providers reporting</div><div class=\"v\">${counts.providers_reporting}</div></div></div>"
+    body.push("<div class=\"quick-chips\"><a class=\"chip on\" href=\"/market\">Market overview</a><a class=\"chip\" href=\"/market/weekly\">Weekly movers report</a><a class=\"chip\" href=\"/exports/movers.csv?days=7\">Download movers CSV</a><a class=\"chip\" href=\"/exports/movers.svg?days=7\">Share image ↗</a></div>")
+    if movers7.len() == 0u64 && movers30.len() == 0u64 {
+        body.push("<section class=\"section\"><div class=\"empty-state\"><b>History is collecting.</b> Daily snapshots are being recorded now. Movers compare the latest snapshot with the last snapshot on or before N days earlier; if there is no earlier snapshot yet, we show no trend rather than inventing one.</div></section>")
+    }
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">PRICE MOVES</div><h2>Movers</h2><p>Daily snapshot medians, latest vs the last snapshot on or before the window start.</p></div><a class=\"more\" href=\"/market/weekly\">Weekly report →</a></div><div class=\"grid g2\"><div><h3>Last 7 days</h3>${mover_table(movers7, "No enough history for 7-day movers yet — collecting daily snapshots.")}</div><div><h3>Last 30 days</h3>${mover_table(movers30, "Not enough history for 30-day movers yet — collecting daily snapshots.")}</div></div></section>")
+    let r_tabs = ""
+    let r_vals = ["3m", "6m", "12m", "all"]
+    let r_labels = ["3M", "6M", "12M", "All"]
+    for ri in 0..4u64 {
+        let cls = if rng_sel.eq(r_vals[ri]) { "chip on" } else { "chip" }
+        let u = "/market?gpu=${esc(featured_key)}&range=${r_vals[ri]}"
+        r_tabs.push("<a class=\"${cls}\" href=\"${u}\">${r_labels[ri]}</a>")
+    }
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">FEATURED HISTORY</div><h2>${esc(featured_name)} · median listed price</h2><p>Switch range or pick another GPU from the table below.</p></div><div class=\"chips\" style=\"margin:0\">${r_tabs}</div></div>${chart_html}</section>")
+    body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">ALL MODELS</div><h2>Median listed prices &amp; availability</h2><p>Availability history is the average share of live offers reporting in stock across stored daily snapshots (last 90 days).</p></div><a class=\"more\" href=\"/gpus\">Open catalog →</a></div><div class=\"table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">GPU</th><th scope=\"col\">Lowest listed</th><th scope=\"col\">Median</th><th scope=\"col\">Providers</th><th scope=\"col\">In stock / offers</th><th scope=\"col\">Availability history</th><th scope=\"col\" class=\"hide-sm\">Checked</th></tr></thead><tbody>${gp_rows}</tbody></table></div></section>")
+    layout("GPU market pulse — GPUVista", "GPU listed-price index, daily-snapshot movers, availability history and coverage across tracked providers.", "/market", body, "Market")
+}
+
+
+pub fn render_market_weekly() -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let today = if now.len() >= 10u64 { now[0..10].clone() } else { now.clone() }
+    let latest = gpuvista.store.latest_snapshots()?
+    let med_vals: Vec<f64> = []
+    let as_of: Option<str> = .None
+    for s in latest {
+        match as_of { .Some(d) => if s.day > d { as_of = .Some(s.day.clone()) }, .None => as_of = .Some(s.day.clone()) }
+        if s.median_usd_h is .Some(m) { med_vals.push(m) }
+    }
+    let idx = gpuvista.domain.median_f64(mut med_vals)
+    let m7 = gpuvista.store.market_movers(7, 50)?
+    let m30 = gpuvista.store.market_movers(30, 50)?
+    let as_of_txt = match as_of { .Some(d) => d.clone(), .None => "collecting" }
+    let body = "<div class=\"eyebrow\">WEEKLY REPORT · GENERATED ${today}</div><h1>GPU movers this week</h1><p class=\"lede\">A plain snapshot of which GPU median listed prices moved over the last 7 and 30 days. Built only from stored daily snapshots — no estimates, no forecasts.</p><div class=\"quick-chips\"><a class=\"chip\" href=\"/market\">← Market overview</a><a class=\"chip\" href=\"/exports/movers.csv?days=7\">Download 7-day CSV</a><a class=\"chip\" href=\"/exports/movers.svg?days=7\">Open share image</a></div><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Index median</div><div class=\"v\">${money(idx)}</div><div class=\"stamp\">as of ${as_of_txt}</div></div><div class=\"stat\"><div class=\"k\">7-day movers</div><div class=\"v\">${m7.len()}</div></div><div class=\"stat\"><div class=\"k\">30-day movers</div><div class=\"v\">${m30.len()}</div></div></div><section class=\"section\"><h2>Last 7 days</h2>${mover_table(m7, "Not enough history for 7-day movers yet — collecting daily snapshots.")}</section><section class=\"section\"><h2>Last 30 days</h2>${mover_table(m30, "Not enough history for 30-day movers yet — collecting daily snapshots.")}</section><section class=\"section panel\"><div class=\"eyebrow\">HOW THIS REPORT WORKS</div><p>For each GPU we compare the latest stored daily median with the last stored daily median on or before 7 (or 30) days earlier. A negative percentage means the listed median fell; positive means it rose. Only providers with live on-demand offers contribute to each daily median. Nothing here is a forecast or investment advice.</p><p class=\"small muted\">CSV columns: gpu_model_key, marketing_name, old_median_usd_h, new_median_usd_h, pct_change, latest_day, base_day. Generated ${today} UTC.</p></section>"
+    layout("Weekly GPU price movers report — GPUVista", "Weekly report of GPU median listed price movers based on stored daily snapshots.", "/market/weekly", body, "Market")
+}
+
+pub fn render_gpu_history_csv(gpu: str, range: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let days = range_days_web(range)
+    let rows = gpuvista.store.snapshot_rows(gpu.clone(), days)?
+    let out = "gpu_model_key,day,lowest_usd_h,median_usd_h,providers,offers,in_stock_offers\n"
+    for r in rows {
+        out.push("${gpu},${r.day},${csv_f64(r.lowest_usd_h)},${csv_f64(r.median_usd_h)},${r.providers},${r.offers},${r.in_stock_offers}\n")
+    }
+    out
+}
+
+pub fn render_movers_csv(days: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = gpuvista.store.market_movers(days, 100)?
+    let out = "gpu_model_key,marketing_name,old_median_usd_h,new_median_usd_h,pct_change,latest_day,base_day\n"
+    for m in rows {
+        out.push("${m.gpu_model_key},${csv_escape(m.marketing_name)},${fmt2(m.old_median_usd_h)},${fmt2(m.new_median_usd_h)},${fmt2(m.pct_change)},${m.latest_day},${m.base_day}\n")
+    }
+    out
+}
+
+pub fn render_movers_svg(days: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let label_days = if days <= 0 { 7 } else { days }
+    let rows = gpuvista.store.market_movers(label_days, 8)?
+    let lines = ""
+    let y: i64 = 210
+    for m in rows {
+        let sign = if m.pct_change > 0.0 { "+" } else { "" }
+        lines.push("<text x=\"84\" y=\"${y}\" font-family=\"IBM Plex Sans, Arial, sans-serif\" font-size=\"26\" fill=\"#14140F\">${esc(m.marketing_name)}</text><text x=\"560\" y=\"${y}\" font-family=\"IBM Plex Mono, monospace\" font-size=\"24\" fill=\"#14140F\">${money(.Some(m.old_median_usd_h))} → ${money(.Some(m.new_median_usd_h))}</text><text x=\"900\" y=\"${y}\" font-family=\"IBM Plex Mono, monospace\" font-size=\"26\" font-weight=\"600\" fill=\"#14140F\">${sign}${fmt1(m.pct_change)}%</text><line x1=\"84\" y1=\"${y + 22}\" x2=\"1116\" y2=\"${y + 22}\" stroke=\"#D8D2C0\"/>")
+        y += 66
+    }
+    let empty = ""
+    if rows.len() == 0u64 {
+        empty.push("<text x=\"84\" y=\"250\" font-family=\"IBM Plex Mono, monospace\" font-size=\"24\" fill=\"#64665A\">History is collecting — no movers for this window yet.</text>")
+    }
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"675\" viewBox=\"0 0 1200 675\" role=\"img\" aria-label=\"GPUVista GPU price movers\"><title>GPUVista movers</title><desc>Median listed price change over the selected window.</desc><rect width=\"1200\" height=\"675\" fill=\"#F6F2E8\"/><rect x=\"0\" y=\"0\" width=\"1200\" height=\"14\" fill=\"#D94A24\"/><line x1=\"84\" y1=\"64\" x2=\"1116\" y2=\"64\" stroke=\"#14140F\" stroke-width=\"2\"/><text x=\"84\" y=\"118\" font-family=\"Instrument Serif, Georgia, serif\" font-size=\"54\" fill=\"#14140F\">GPUVista movers · ${label_days} days</text><text x=\"84\" y=\"158\" font-family=\"IBM Plex Mono, monospace\" font-size=\"18\" fill=\"#64665A\">MEDIAN LISTED PRICE · USD PER GPU-HOUR · FROM DAILY SNAPSHOTS</text>${empty}${lines}<text x=\"84\" y=\"640\" font-family=\"IBM Plex Mono, monospace\" font-size=\"16\" fill=\"#64665A\">gpuvista.com/market · listed API prices, not quotes</text></svg>"
+    svg
+}
+
+
+pub fn render_deals(page_opt: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let page_in = parse_page(page_opt)
+    let per_page: u64 = 50u64
+    let total = gpuvista.store.count_offers_filtered(.None, .None, .Some("on_demand"), .Some("hide_sold_out"), .None, .None)?
+    let pages: u64 = if total == 0 { 1u64 } else { (total.to_u64() + per_page - 1u64) / per_page }
+    let page: u64 = if page_in > pages { pages } else { page_in }
+    let offset: u64 = (page - 1u64) * per_page
+    let offers = gpuvista.store.list_offers_filtered(.None, .None, .Some("on_demand"), .None, .Some("hide_sold_out"), .None, .None, .None, .Some("price_asc"), per_page.to_i64(), offset.to_i64())?
+    let rows = ""
+    for o in offers {
+        let g = o.gpu_model_key ?? o.sku.clone()
+        let link = match o.gpu_model_key {
+            .Some(_) => "<a href=\"/gpus/${esc(g)}\"><b>${esc(o.config_label)}</b></a>".clone(),
+            .None => "<b>${esc(o.config_label)}</b>".clone(),
+        }
+        rows.push("<tr><td>${link}</td><td><a href=\"/providers/${esc(o.provider_slug)}\"><b>${esc(o.provider)}</b></a></td><td><span class=\"marker price-cell\">${money(o.per_gpu_usd_h)}</span></td><td>${billing_label(o.billing)}</td><td>${stock_badge(o)}</td><td class=\"hide-sm\">${esc(o.region_label ?? "—")}</td><td>${outbound_link(offer_href(o), "Rent")}</td></tr>")
+    }
+    let pager = ""
+    if pages > 1u64 {
+        pager.push("<nav class=\"pager\" aria-label=\"Offer pagination\">")
+        if page > 1u64 { pager.push("<a class=\"btn-ghost\" href=\"/deals?page=${page - 1u64}\">← Previous</a>") }
+        pager.push("<span class=\"stamp\">Page ${page} of ${pages} · ${offers.len()} of ${total} offers</span>")
+        if page < pages { pager.push("<a class=\"btn-ghost\" href=\"/deals?page=${page + 1u64}\">Next →</a>") }
+        pager.push("</nav>")
+    }
+    let body = "<div class=\"eyebrow\">DEALS</div><h1>Cheapest live offers</h1><p class=\"lede\">On-demand offers that are not marked sold out, sorted by $/GPU·hr. ${total} live offer(s) match; check the stock badge and provider page before relying on a price — these are listed rates, not quotes.</p><div class=\"section table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">Configuration</th><th scope=\"col\">Provider</th><th scope=\"col\">Per GPU/hr</th><th scope=\"col\">Billing</th><th scope=\"col\">Stock</th><th scope=\"col\" class=\"hide-sm\">Region</th><th scope=\"col\"></th></tr></thead><tbody>${rows}</tbody></table></div>${pager}"
+    layout("Cheapest GPU offers — GPUVista", "Lowest live on-demand GPU prices across tracked providers.", "/deals", body, "Deals")
+}
+
+pub fn render_clusters(page_opt: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let page_in = parse_page(page_opt)
+    let per_page: u64 = 50u64
+    let total = gpuvista.store.count_multi_gpu_offers()?
+    let pages: u64 = if total == 0 { 1u64 } else { (total.to_u64() + per_page - 1u64) / per_page }
+    let page: u64 = if page_in > pages { pages } else { page_in }
+    let offset: u64 = (page - 1u64) * per_page
+    let offers = gpuvista.store.list_multi_gpu_offers(per_page.to_i64(), offset.to_i64())?
+    let rows = ""
+    for o in offers {
+        rows.push("<tr><td><b>${esc(o.config_label)}</b></td><td><a href=\"/providers/${esc(o.provider_slug)}\">${esc(o.provider)}</a></td><td class=\"num\">${o.gpu_count}×</td><td class=\"num\">${money(o.per_gpu_usd_h)}</td><td class=\"num\">${money(o.total_usd_h)}</td><td>${outbound_link(offer_href(o), "Rent")}</td></tr>")
+    }
+    let pager = ""
+    if pages > 1u64 {
+        pager.push("<nav class=\"pager\" aria-label=\"Offer pagination\">")
+        if page > 1u64 { pager.push("<a class=\"btn-ghost\" href=\"/clusters?page=${page - 1u64}\">← Previous</a>") }
+        pager.push("<span class=\"stamp\">Page ${page} of ${pages} · ${offers.len()} of ${total} multi-GPU offers</span>")
+        if page < pages { pager.push("<a class=\"btn-ghost\" href=\"/clusters?page=${page + 1u64}\">Next →</a>") }
+        pager.push("</nav>")
+    }
+    let body = "<div class=\"eyebrow\">CLUSTERS</div><h1>Multi-GPU configurations</h1><p class=\"lede\">All ${total} live priced offers with two or more GPUs per instance — compare per-GPU and total hourly cost. Sorted by per-GPU price across the complete set, not a sample.</p><div class=\"section table-scroll\"><table class=\"ledger\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">Configuration</th><th scope=\"col\">Provider</th><th scope=\"col\">GPUs</th><th scope=\"col\">$/GPU·hr</th><th scope=\"col\">Total $/hr</th><th scope=\"col\"></th></tr></thead><tbody>${rows}</tbody></table></div>${pager}"
+    layout("Multi-GPU clusters — GPUVista", "Compare multi-GPU cloud instance pricing per GPU-hour.", "/clusters", body, "Clusters")
+}
+
+pub fn render_best() -> str needs { sql.Db } fails { sql.Error } {
+    let keys = gpu_keys()?
+    let rows = ""
+    for k in keys {
+        let med = median_for(k.model_key)?
+        match model_info(k.model_key)? {
+            .Some(m) => {
+                if med is .Some(_) {
+                    rows.push("<tr><td><b>${esc(m.marketing_name)}</b></td><td>${esc(m.gpu_class)}</td><td class=\"num\">${m.memory_per_gpu_gb ?? 0} GB</td><td class=\"num\">${money(med)}</td></tr>")
+                }
+            }
+            .None => (),
+        }
+    }
+    let body = "<div class=\"eyebrow\">BEST VALUE</div><h1>Best cloud GPUs by model</h1><p class=\"lede\">A quick shortlist: every tracked model with a live median price, memory and class.</p><div class=\"section panel\"><table class=\"data\"><caption class=\"sr-only\">GPUVista data table</caption><thead><tr><th scope=\"col\">GPU</th><th scope=\"col\">Class</th><th scope=\"col\">Memory</th><th scope=\"col\">Median $/GPU·hr</th></tr></thead><tbody>${rows}</tbody></table></div>"
+    layout("Best cloud GPU picks — GPUVista", "Compare tracked GPU models by median hourly price and memory.", "/best-cloud-gpu", body, "Best cloud GPU")
+}
+
+pub fn render_search(q_opt: Option<str>, page_opt: Option<str>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_ns = std.sys.Clock.wall().ns
+    let q = opt_str(q_opt)
+    let page_in = parse_page(page_opt)
+    let body = "<div class=\"eyebrow\">SEARCH</div><h1>Find a GPU or provider</h1><p class=\"lede\">Search by GPU model, vendor, memory or provider name. Results come straight from tracked identities and live offers.</p><form class=\"search-big\" action=\"/search\" method=\"get\" role=\"search\"><label class=\"sr-only\" for=\"search-page-q\">Search GPUs and providers</label><input id=\"search-page-q\" type=\"search\" name=\"q\" value=\"${esc(q)}\" placeholder=\"Try “H100”, “80GB”, “RunPod”…\"><button class=\"btn\" type=\"submit\">Search →</button></form>"
+    let chips = "<div class=\"quick-chips\"><a class=\"chip\" href=\"/search?q=h100\">H100</a><a class=\"chip\" href=\"/search?q=a100\">A100</a><a class=\"chip\" href=\"/search?q=rtx\">RTX</a><a class=\"chip\" href=\"/search?q=runpod\">RunPod</a><a class=\"chip\" href=\"/gpus\">Browse all GPUs</a><a class=\"chip\" href=\"/providers\">Browse providers</a></div>"
+    body.push(chips)
+    if q.len() > 0u64 {
+        let all_gs = gpuvista.store.gpu_summaries(.Some(q.clone()), .None, .None, .None, .None, .Some("offers_desc"), 500, 0)?
+        let all_ps = gpuvista.store.provider_summaries(.Some(q.clone()), .None, .None, .None, .Some("offers_desc"), 50, 0)?
+        let total_g = all_gs.len()
+        let per_page: u64 = 12u64
+        let pages: u64 = if total_g == 0u64 { 1u64 } else { (total_g + per_page - 1u64) / per_page }
+        let page: u64 = if page_in > pages { pages } else if page_in < 1u64 { 1u64 } else { page_in }
+        let start_i: u64 = (page - 1u64) * per_page
+        let gs: Vec<gpuvista.store.GpuSummaryRow> = []
+        let gi: u64 = start_i
+        while gi < total_g && gs.len() < per_page {
+            gs.push(all_gs[gi].clone())
+            gi += 1u64
+        }
+        let gcards = ""
+        for s_row in gs { gcards.push(summary_card(s_row, now_ns)) }
+        let pcards = ""
+        let pcount: u64 = if all_ps.len() > 8u64 { 8u64 } else { all_ps.len() }
+        for pi in 0..pcount {
+            let p_row = all_ps[pi].clone()
+            let cc = p_row.country_code ?? "XX"
+            pcards.push("<a class=\"card provider-card\" href=\"/providers/${esc(p_row.slug)}\"><span class=\"monogram\" aria-hidden=\"true\">${esc(monogram(p_row.name))}</span><span><span class=\"name\">${esc(p_row.name)}</span><span class=\"sub\">${esc(cc)} · ${esc(p_row.provider_type)}</span><span class=\"meta\">${p_row.offers} offers · ${p_row.gpu_models} GPU models<br>from ${money(p_row.lowest_usd_h)} · ${checked_stamp(p_row.last_success_at, now_ns)}</span></span></a>")
+        }
+        body.push("<div class=\"result-meta\" style=\"margin-top:22px\"><span class=\"stamp\">${total_g} GPU model(s) · ${all_ps.len()} provider(s) for “${esc(q)}” · page ${page}/${pages}</span></div>")
+        if total_g > 0u64 {
+            let pager = ""
+            if pages > 1u64 {
+                let enc = ""
+                std.url.encode_component(mut enc, q.clone())
+                pager.push("<nav class=\"pager\" aria-label=\"Search pagination\">")
+                if page > 1u64 { pager.push("<a class=\"chip\" href=\"/search?q=${enc}&page=${page - 1u64}\">← Previous</a>") }
+                pager.push("<span class=\"stamp\">Page ${page} of ${pages}</span>")
+                if page < pages { pager.push("<a class=\"chip\" href=\"/search?q=${enc}&page=${page + 1u64}\">Next →</a>") }
+                pager.push("</nav>")
+            }
+            body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">GPU MODELS</div><h2>Matching GPUs</h2></div><a class=\"more\" href=\"/gpus\">All GPUs →</a></div><div class=\"grid g4\">${gcards}</div>${pager}</section>")
+        }
+        if all_ps.len() > 0u64 {
+            body.push("<section class=\"section\"><div class=\"section-head\"><div><div class=\"eyebrow\">PROVIDERS</div><h2>Matching providers</h2></div><a class=\"more\" href=\"/providers\">All providers →</a></div><div class=\"grid g3\">${pcards}</div></section>")
+        }
+        if total_g == 0u64 && all_ps.len() == 0u64 {
+            body.push("<div class=\"empty-state\" style=\"margin-top:22px\"><b>No exact matches for “${esc(q)}”.</b><br>Try a shorter query like “H100” or a provider name like “RunPod”, or <a href=\"/gpus\"><u>browse all GPU models</u></a>.</div>")
+        }
+    }
+    layout("Search GPUs and providers — GPUVista", "Search cloud GPU models, memory sizes and providers across GPUVista's live JSON-API price index.", "/search", body, "Search")
+}
+
+pub fn render_methodology() -> str needs { sql.Db } fails { sql.Error } {
+    let provs = gpuvista.store.count_providers()?
+    let gpus = gpuvista.store.count_gpu_models()?
+    let offers = gpuvista.store.count_offers()?
+    let body = "<div class=\"eyebrow\">METHODOLOGY · VERSION 1.1 · 2026-12-31</div><h1 class=\"method-title\">How GPUVista makes a price.</h1><p class=\"lede\">Every number on the site traces back to one provider's published pricing data (JSON API or static HTML pricing page). This page explains what we collect, how we normalize it, how the median works, and what we deliberately do not do.</p><div class=\"method-toc\"><a class=\"chip\" href=\"#source\">Sources</a><a class=\"chip\" href=\"#normalization\">Normalization</a><a class=\"chip\" href=\"#median\">Median</a><a class=\"chip\" href=\"#availability\">Availability</a><a class=\"chip\" href=\"#freshness\">Freshness</a><a class=\"chip\" href=\"#exclusions\">Exclusions</a><a class=\"chip\" href=\"#ranking\">Ranking &amp; disclosure</a><a class=\"chip\" href=\"#corrections\">Corrections</a></div><div class=\"stats\"><div class=\"stat\"><div class=\"k\">Providers in scope</div><div class=\"v\">${provs}</div></div><div class=\"stat\"><div class=\"k\">GPU models</div><div class=\"v\">${gpus}</div></div><div class=\"stat\"><div class=\"k\">Live offers</div><div class=\"v\">${offers}</div></div></div><article class=\"method-page\">"
+    body.push("<h2 id=\"source\"><span class=\"article-number\">01 /</span> Sources</h2><p>GPUVista tracks <b>${provs} providers</b>: 37 keyless JSON APIs, 7 keyed JSON APIs and 43 static HTML pricing pages rendered through an isolated blood-browser sidecar. JSON providers are fetched by their own adapters; HTML providers run a per-provider extraction script against the rendered page and keep only GPU pricing rows. Each fetch is recorded as ok, empty or error. If a provider returns no usable price, we show nothing for it rather than filling the gap.</p><h3>What a price row is</h3><p>An offer is one configuration a provider publishes: provider, GPU model, configuration label, SKU, GPU count, billing type (on-demand, spot, reserved or custom), price in its original currency, region/country when published, and availability when published. A price is normalized to USD per GPU-hour before comparison.</p>")
+    body.push("<h2 id=\"normalization\"><span class=\"article-number\">02 /</span> Normalization</h2><ul><li><b>Per GPU-hour:</b> total hourly price divided by the number of GPUs in the configuration. Whole-machine and per-GPU totals are both stored where the provider publishes them.</li><li><b>Currency:</b> non-USD prices are converted using a recorded reference rate configured for that adapter (fixed or environment-provided, not a live daily FX feed yet); the original value and rate stay attached to the row.</li><li><b>Monthly convention:</b> unless a provider explicitly prices a different term, a month is <b>720 hours</b> (30 days). Yearly = 8,760 hours. This matches our monthly conversion and is stated wherever we show a monthly estimate.</li><li><b>Billing basis:</b> on-demand, spot, reserved and custom offers are kept separate. Comparing spot with on-demand without checking the billing column is comparing different products.</li></ul>")
+    body.push("<h2 id=\"median\"><span class=\"article-number\">03 /</span> The two-stage median</h2><p>A single provider can list the same GPU at several prices (different regions, vCPU/RAM bundles, commitment terms or stock states). To stop one provider with many configurations from dominating the market number, we use a two-stage median:</p><ul><li><b>Stage 1:</b> take the median of each provider's live on-demand offers for that GPU model.</li><li><b>Stage 2:</b> take the median across those per-provider medians.</li></ul><p>Only live offers (not stale) with a positive USD per-GPU-hour price on the on-demand basis are included in the headline median. The <b>lowest listed</b> price is the cheapest live on-demand offer that is not known to be sold out, including providers that publish stock as unknown.</p><h3>Price history and movers</h3><p>The worker stores a daily snapshot per GPU (<code>gpu_daily_snapshots</code>): lowest listed, median, provider count, offer count and in-stock offer count. Movers compare the latest snapshot with the last snapshot on or before N days earlier using the same providers' medians. If no earlier snapshot exists, we show “history collecting” instead of inventing a trend.</p>")
+    body.push("<h2 id=\"availability\"><span class=\"article-number\">04 /</span> Availability, honestly</h2><ul><li><b>In stock:</b> the provider explicitly reports available capacity.</li><li><b>Sold out:</b> the provider explicitly reports zero availability; hidden from “in stock only” filters and never used as the confirmed lowest price.</li><li><b>Stock not published:</b> the provider publishes a price but no stock status. We still show the price, labelled as not published.</li><li><b>Unknown:</b> the field is missing or unusable. Unknown values stay unknown and render as an em dash — never zero, never an estimate.</li></ul><p>Availability can change at any second. We show when we last checked; we do not claim a price is guaranteed or a provider will honour it.</p>")
+    body.push("<h2 id=\"freshness\"><span class=\"article-number\">05 /</span> Freshness and timestamps</h2><p>Each provider row keeps <code>last_fetch_at</code> (last attempt) and <code>last_success_at</code> (last successful fetch); each offer keeps <code>fetched_at</code> and <code>last_seen_at</code>. Pages render checked badges from <code>last_success_at</code> / offer <code>last_seen_at</code> as “Checked 8m ago · 17:40 UTC”. Offers not seen since the provider's latest successful fetch, or older than <code>stale_after_mins</code>, are marked stale and excluded from live comparisons. If a provider fails, its previous data is not presented as freshly checked.</p><h2 id=\"exclusions\"><span class=\"article-number\">06 /</span> Exclusions and scope</h2><ul><li>No LLM token pricing, egress, object storage, VPS or general-cloud comparisons in this index.</li><li>No estimated prices; no synthetic “starting at” numbers beyond a provider own published “from” price.</li><li>Static HTML providers are read through an internal blood-browser sidecar; extracted rows are normalized and unknown GPU models stay out of comparisons.</li><li>Fractional GPU slices without a full-GPU equivalent are excluded from per-GPU comparisons.</li></ul>")
+    body.push("<h2 id=\"ranking\"><span class=\"article-number\">07 /</span> Ranking and disclosure</h2><p>Default ordering is by price per GPU-hour, cheapest first, with null prices last. Rankings are organic: providers cannot pay for placement. Outbound links go directly to providers; if we add affiliate or sponsored links in future they will be labelled and never change organic ordering. GPUVista may earn a commission on some outbound links only when the link carries an explicit disclosure.</p><h2 id=\"corrections\"><span class=\"article-number\">08 /</span> Corrections and data licence</h2><p>If you are a provider and a price, stock state or link is wrong, tell us through the provider contact channel and we will re-run that adapter. Data is shown for comparison and research; prices are listed public rates, not executable quotes. This page is versioned with the codebase; material methodology changes are dated in the changelog below.</p><h3>Changelog</h3><ul><li><b>2026-12-30 — v1.0:</b> initial public methodology for the M2 light-theme release; daily snapshots, freshness stamps and 720-hour month documented.</li></ul></article>")
+    layout("Methodology — GPUVista", "How GPUVista collects, normalizes and ranks cloud GPU prices: sources, two-stage median, availability, freshness and disclosure.", "/methodology", body, "Methodology")
+}
+
+pub fn render_sitemap() -> str needs { sql.Db } fails { sql.Error } {
+    let paths = ["/", "/gpus", "/providers", "/compare", "/calculator", "/market", "/market/weekly", "/methodology", "/deals", "/clusters", "/best-cloud-gpu"]
+    let s = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+    for p in paths {
+        s.push("<url><loc>https://gpuvista.com${p}</loc></url>")
+    }
+    let keys = gpuvista.store.gpu_model_keys()?
+    for k in keys {
+        s.push("<url><loc>https://gpuvista.com/gpus/${k.model_key}</loc></url>")
+    }
+    let ps = gpuvista.store.provider_summaries(.None, .None, .None, .None, .Some("name"), 500, 0)?
+    for p in ps {
+        s.push("<url><loc>https://gpuvista.com/providers/${p.slug}</loc></url>")
+    }
+    s.push("</urlset>")
+    s
+}
+
+pub fn render_robots() -> str {
+    "User-agent: *\nAllow: /\nSitemap: https://gpuvista.com/sitemap.xml\n"
+}
+
+pub fn render_llms() -> str {
+    "# GPUVista\n\nGPU-only cloud price comparison. Live JSON-API provider pricing.\n\nPages: /gpus, /providers, /search, /compare, /calculator, /market, /market/weekly, /methodology, /deals, /clusters, /best-cloud-gpu\nAPI: /v1/health, /v1/gpu-models, /v1/gpu-summaries, /v1/providers, /v1/offers, /v1/search, /v1/gpu-history, /v1/market/overview, /v1/gpu-medians, /v1/gpus/coverage\n"
+}

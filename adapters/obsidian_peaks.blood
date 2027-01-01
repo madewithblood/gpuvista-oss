@@ -1,0 +1,198 @@
+/// Obsidian Peaks public GPU pricing feeds (no key).
+/// GET https://obsidianpeaks.com/api/offers          (live RTX 5090 boxes)
+/// GET https://obsidianpeaks.com/pricing.json        (dedicated term offers)
+/// Boxes carry USD equivalents; dedicated offers carry price_hour_usd_equiv.
+namespace gpuvista.adapters
+
+pub const OBSIDIAN_OFFERS_URL: str = "https://obsidianpeaks.com/api/offers"
+pub const OBSIDIAN_PRICING_URL: str = "https://obsidianpeaks.com/pricing.json"
+
+priv fn obsidian_leading_u64(text: str) -> Option<u64> {
+    let t = std.text.trim(text)
+    let out = ""
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48 && b <= 57 {
+            out.push(t[i..i + 1])
+        } else {
+            break
+        }
+    }
+    if out.len() == 0 { return Option<u64>.None }
+    let parsed = std.num.parse_u64(out) catch { _ => return Option<u64>.None }
+    Option<u64>.Some(parsed)
+}
+
+priv fn obsidian_box(box: std.json.Value, usd_sek: Option<f64>, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>, mut seen: Set<str>) {
+    if !box.is_object() { return }
+    let title = json_text(box, "title") ?? ""
+    if title.len() == 0 { return }
+    let .Some(key) = gpuvista.domain.gpu_key_for(title) else { return }
+    let price_usd = num_field(box, "gpu_hour_usd")
+    let price_sek = num_field(box, "gpu_hour_sek")
+    let per_raw: Option<f64> = match price_usd {
+        .Some(p) => if p > 0.0 { Option<f64>.Some(p) } else {
+            match (price_sek, usd_sek) {
+                (.Some(s), .Some(rate)) => if s > 0.0 && rate > 0.0 { Option<f64>.Some(s / rate) } else { Option<f64>.None },
+                _ => Option<f64>.None,
+            }
+        },
+        .None => match (price_sek, usd_sek) {
+            (.Some(s), .Some(rate)) => if s > 0.0 && rate > 0.0 { Option<f64>.Some(s / rate) } else { Option<f64>.None },
+            _ => Option<f64>.None,
+        },
+    }
+    let .Some(per) = clean_price(per_raw) else { return }
+    let name = json_text(box, "name") ?? ""
+    let part = slug_part(name)
+    let sku = if part.len() > 0 { "obsidian_peaks:box:${part}" } else { "obsidian_peaks:box:row-${idx}" }
+    if seen.contains(sku.clone()) { return }
+    seen.insert(sku.clone())
+
+    let count = gpu_count_or_one(num_field(box, "gpus"))
+    let status_raw = json_text(box, "status") ?? ""
+    let status_low = std.text.lower(status_raw)
+    let avail_bool: Option<bool> = if status_low.len() > 0 { .Some(status_low.eq("available") || status_low.eq("free")) } else { .None }
+    let mem = vram_for_key(.Some(key.clone()))
+    let title_parts = title.split("·")
+    let ram: Option<f64> = if title_parts.len() > 1 {
+        let rest = std.text.trim(title_parts[1])
+        match obsidian_leading_u64(rest) { .Some(v) => .Some(v.to_f64()), .None => .None }
+    } else {
+        Option<f64>.None
+    }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, title.clone())
+    o.gpu_model_key = .Some(key)
+    o.gpu_count = count
+    o.per_gpu_usd_h = .Some(per)
+    o.total_usd_h = .Some(gpuvista.domain.round_usd(per * count.to_f64()))
+    o.memory_per_gpu_gb = mem
+    o.total_vram_gb = total_vram(mem, count)
+    o.ram_gb = ram
+    o.billing = .OnDemand
+    o.available_bool = avail_bool
+    o.availability_known = status_low.len() > 0
+    if status_raw.len() > 0 {
+        o.stock_label = .Some(status_raw.clone())
+    }
+    o.currency = "USD"
+    o.fx_rate = 1.0
+    o.country_code = .Some("SE")
+    o.datacenter_code = .Some("obsidian_peaks:se")
+    o.offer_url = .Some("https://obsidianpeaks.com/on-demand")
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, box)
+    offers.push(move o)
+}
+
+priv fn obsidian_offers_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    let usd_sek = num_field(raw, "usd_sek")
+    match raw.get_view("on_demand") {
+        .Some(od) => {
+            match od.get_view("boxes") {
+                .Some(boxes) => {
+                    if boxes.is_array() {
+                        for i in 0..boxes.len() {
+                            if boxes.at_view(i) is .Some(box) {
+                                obsidian_box(box, usd_sek, ctx, i, mut offers, mut seen)
+                            }
+                        }
+                    }
+                },
+                .None => ()
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+priv fn obsidian_pricing_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    match raw.get_view("offers") {
+        .Some(rows) => {
+            if !rows.is_array() { return offers }
+            for i in 0..rows.len() {
+                let .Some(item) = rows.at_view(i) else { continue }
+                if !item.is_object() { continue }
+                let product = std.text.lower(json_text(item, "product") ?? "")
+                if !product.eq("dedicated") { continue }
+                let gpu = json_text(item, "gpu") ?? ""
+                let .Some(key) = gpuvista.domain.gpu_key_for(gpu) else { continue }
+                let .Some(per) = clean_price(num_field(item, "price_hour_usd_equiv")) else { continue }
+                let term = match num_field(item, "term_months") {
+                    .Some(m) => if m >= 1.0 { m.to_u64() } else { 1 },
+                    .None => 1,
+                }
+                let sku = "obsidian_peaks:dedicated:${slug_part(gpu)}:${term}m"
+                if seen.contains(sku.clone()) { continue }
+                seen.insert(sku.clone())
+
+                let stock_avail = num_field(item, "stock_available")
+                let stock_total = num_field(item, "stock_total")
+                let avail_bool: Option<bool> = match stock_avail {
+                    .Some(a) => .Some(a > 0.0),
+                    .None => .None,
+                }
+                let known = stock_avail.is_some()
+                let stock_label: Option<str> = match (stock_avail, stock_total) {
+                    (.Some(a), .Some(t)) => .Some("${a.to_u64()}/${t.to_u64()} available"),
+                    _ => match json_text(item, "availability") {
+                        .Some(s) => if s.len() > 0 { .Some(s.clone()) } else { .None },
+                        .None => .None,
+                    },
+                }
+                let cap: Option<u64> = match stock_avail {
+                    .Some(a) => if a > 0.0 { .Some(a.to_u64()) } else { .None },
+                    .None => .None,
+                }
+                let vram = num_field(item, "vram_gb")
+                let mem: Option<f64> = match vram {
+                    .Some(v) => if v > 0.0 { .Some(v) } else { vram_for_key(.Some(key.clone())) },
+                    .None => vram_for_key(.Some(key.clone())),
+                }
+                let url_raw = json_text(item, "url") ?? ""
+                let offer_url = if url_raw.starts_with("http") { url_raw } else { "https://obsidianpeaks.com/dedicated" }
+                let config = "${gpu} dedicated ${term} months"
+
+                let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+                o.gpu_model_key = .Some(key)
+                o.gpu_count = 1
+                o.per_gpu_usd_h = .Some(per)
+                o.total_usd_h = .Some(per)
+                o.memory_per_gpu_gb = mem
+                o.total_vram_gb = mem
+                o.billing = .Reserved
+                o.available_bool = avail_bool
+                o.availability_known = known
+                o.stock_label = stock_label
+                o.capacity_available = cap
+                o.currency = "USD"
+                o.fx_rate = 1.0
+                o.country_code = .Some("SE")
+                o.datacenter_code = .Some("obsidian_peaks:se")
+                o.offer_url = .Some(offer_url)
+                o.source = "api:${ctx.slug}"
+                set_raw(mut o, item)
+                offers.push(move o)
+            }
+        },
+        .None => ()
+    }
+    offers
+}
+
+pub fn obsidian_peaks_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { http.Client } fails { AdapterError } {
+    let offers_offers = get_json(OBSIDIAN_OFFERS_URL, [])?
+    let pricing = get_json(OBSIDIAN_PRICING_URL, [])?
+    let out = obsidian_offers_parse(offers_offers, ctx)
+    let more = obsidian_pricing_parse(pricing, ctx)
+    for o in move more {
+        out.push(move o)
+    }
+    out
+}

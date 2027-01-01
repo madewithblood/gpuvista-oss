@@ -1,0 +1,86 @@
+/// Alert transport (Telegram optional) + dedupe/recovery via app_settings.
+namespace gpuvista.pipeline
+
+priv fn json_esc_alert(s: str) -> str {
+    let a = std.text.replace(s, "\\", "\\\\")
+    let b = std.text.replace(a, "\"", "\\\"")
+    let c = std.text.replace(b, "\n", "\\n")
+    std.text.replace(c, "\r", "")
+}
+
+/// Send a message immediately to Telegram when TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are set.
+/// Always writes a structured alert log line (never includes the bot token).
+pub fn send_alert_now(message: str) -> bool needs { http.Client, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let token = std.sys.Env.var_non_empty("TELEGRAM_BOT_TOKEN") ?? ""
+    let chat = std.sys.Env.var_non_empty("TELEGRAM_CHAT_ID") ?? ""
+    let sent = false
+    if token.len() > 0u64 && chat.len() > 0u64 {
+        let chat_enc = ""
+        std.url.encode_component(mut chat_enc, chat)
+        let text_enc = ""
+        std.url.encode_component(mut text_enc, message)
+        let body = "chat_id=${chat_enc}&text=${text_enc}"
+        let url = "https://api.telegram.org/bot${token}/sendMessage"
+        let req0 = http.ClientRequest.post(url)
+        let req1 = req0.with_header("User-Agent", "GPUVista/1.0 (+https://gpuvista.com)") catch {
+            _ => http.ClientRequest.post(url)
+        }
+        let req2 = req1.with_header("Content-Type", "application/x-www-form-urlencoded") catch {
+            _ => http.ClientRequest.post(url)
+        }
+        let req3 = req2.with_max_response_bytes(65536)
+        let req4 = req3.with_timeout(gpuvista.adapters.http_timeout())
+        let req = req4.with_text_body(body)
+        let resp_opt: Option<http.ClientResponse> = try { .Some(http.Client.execute(req)?) } catch { _ => .None }
+        match resp_opt {
+            .Some(resp) => {
+                if resp.status >= 200u16 && resp.status < 300u16 { sent = true }
+            }
+            .None => (),
+        }
+    }
+    let ts = now_rfc3339()
+    let ev = if sent { "alert_sent" } else { "alert" }
+    std.sys.Stdio.eprintln("{\"ts\":\"${json_esc_alert(ts)}\",\"service\":\"gpuvista-scheduler\",\"event\":\"${ev}\",\"message\":\"${json_esc_alert(message)}\"}")
+    sent
+}
+
+/// Gate + send an alert; recovery is sent once when `active` flips true -> false.
+pub fn emit_alert(key: str, active: bool, message: str, now_ns: i64) -> () needs { http.Client, sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let repeat_secs: i64 = 21600
+    let gate: Result<bool, sql.Error> = try gpuvista.store.alert_gate(key, now_ns, active, repeat_secs)
+    match gate {
+        .Ok(true) => {
+            let _ = send_alert_now(message)
+        }
+        .Ok(false) => (),
+        .Err(_) => (),
+    }
+}
+
+/// Track provider error streak and emit deduped failure/recovery alerts.
+pub fn handle_provider_alert(p: gpuvista.store.ProviderRow, status: str, error_msg: str, now_ns: i64) -> () needs { http.Client, sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
+    let key = "provider:${p.slug}"
+    let streak_key = "provider_error_streak:${p.slug}"
+    let prev_raw = gpuvista.store.setting_text(streak_key.clone(), "0")?
+    let prev = std.num.parse_i64(prev_raw) catch { _ => 0i64 }
+    let threshold_raw = gpuvista.store.setting_text("provider_failure_alert_threshold", "3")?
+    let threshold = std.num.parse_i64(threshold_raw) catch { _ => 3i64 }
+    let th: i64 = if threshold < 1 { 3 } else { threshold }
+    if status.eq("error") {
+        let streak = prev + 1
+        gpuvista.store.set_setting_text(streak_key, "${streak}")?
+        if streak >= th {
+            let msg = "GPUVista provider ${p.name} (${p.slug}) failed ${streak} consecutive fetches: ${error_msg}"
+            emit_alert(key, true, msg, now_ns)
+        }
+    } else {
+        if prev > 0 {
+            gpuvista.store.set_setting_text(streak_key, "0")?
+        }
+        if prev >= th {
+            let msg = "GPUVista provider ${p.name} (${p.slug}) recovered (status=${status})"
+            emit_alert(key, false, msg, now_ns)
+        }
+    }
+}

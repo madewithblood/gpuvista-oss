@@ -1,0 +1,26 @@
+namespace gpuvista.adapters
+
+test "openrelay parses cents, fallback price and form factor" {
+    let raw = std.json.Value.parse(r#"{"generatedAt":"2026-12-30T00:00:00Z","gpu":[{"id":"g1","name":"H100 SXM","verifiedCents":250,"communityCents":300,"vramGb":80,"formFactor":"SXM"},{"id":"g2","name":"L40S","verifiedCents":0,"communityCents":125,"formFactor":"PCIe"},{"name":"RTX 4090","verifiedCents":"$250","vramGb":"24"}]}"#)?
+    let ctx = FetchCtx.new("OpenRelay", "openrelay", "", "")
+    let offers = openrelay_parse(raw, ctx)
+    assert offers.len() == 3
+    assert offers[0].sku == "openrelay-g1"
+    assert offers[0].config_label == "H100 SXM SXM"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 > 2.499 && p0 < 2.501
+    let .Some(v0) = offers[0].memory_per_gpu_gb else { return }
+    assert v0 == 80.0
+    assert offers[1].sku == "openrelay-g2"
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 > 1.249 && p1 < 1.251
+    let .Some(v1) = offers[1].memory_per_gpu_gb else { return }
+    assert v1 == 48.0
+    assert offers[2].sku == "openrelay-rtx-4090"
+    let .Some(p2) = offers[2].per_gpu_usd_h else { return }
+    assert p2 > 2.499 && p2 < 2.501
+    assert offers[2].config_label == "RTX 4090"
+    assert offers[0].source == "api:openrelay"
+    assert offers[0].raw_json.len() > 20
+}

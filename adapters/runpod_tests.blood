@@ -1,0 +1,46 @@
+namespace gpuvista.adapters
+
+test "runpod parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"data":{"gpuTypes":[{"id":"NVIDIA H100 80GB HBM3","displayName":"H100 SXM","memoryInGb":80,"lowestPrice":{"uninterruptablePrice":2.69,"minimumBidPrice":1.2}},{"id":"NVIDIA RTX 4090","displayName":"RTX 4090","lowestPrice":{"uninterruptablePrice":"0.74","minimumBidPrice":null}},"skip-me",{"id":"Mystery Accelerator","displayName":"Mystery Card","memoryInGb":12,"lowestPrice":null}]}}"#)?
+    let ctx = FetchCtx.new("RunPod", "runpod", "", "")
+    let offers = runpod_parse(raw, ctx)
+    assert offers.len() == 3
+
+    assert offers[0].provider == "RunPod"
+    assert offers[0].sku == "NVIDIA H100 80GB HBM3"
+    assert offers[0].config_label == "H100 SXM"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].gpu_count == 1
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    let .Some(mem0) = offers[0].memory_per_gpu_gb else { return }
+    let .Some(vram0) = offers[0].total_vram_gb else { return }
+    assert p0 == 2.69
+    assert t0 == 2.69
+    assert mem0 == 80.0
+    assert vram0 == 80.0
+    assert offers[0].available_bool is .None
+    assert offers[0].availability_known == false
+    assert offers[0].source == "api:runpod"
+    assert offers[0].raw_json.len() > 10
+
+    assert offers[1].sku == "NVIDIA RTX 4090"
+    assert offers[1].gpu_model_key == .Some("rtx-4090-24gb")
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    let .Some(t1) = offers[1].total_usd_h else { return }
+    let .Some(mem1) = offers[1].memory_per_gpu_gb else { return }
+    let .Some(vram1) = offers[1].total_vram_gb else { return }
+    assert p1 == 0.74
+    assert t1 == 0.74
+    assert mem1 == 24.0
+    assert vram1 == 24.0
+
+    assert offers[2].sku == "Mystery Accelerator"
+    assert offers[2].gpu_model_key is .None
+    assert offers[2].per_gpu_usd_h is .None
+    assert offers[2].total_usd_h is .None
+    let .Some(mem2) = offers[2].memory_per_gpu_gb else { return }
+    assert mem2 == 12.0
+    assert offers[2].available_bool is .None
+    assert offers[2].availability_known == false
+}

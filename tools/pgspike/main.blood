@@ -1,0 +1,89 @@
+/// Phase 2 spike: connect to PostgreSQL with Blood `sql.pg`, verify SCRAM auth,
+/// basic DDL/DML round-trip, privileges, and print a JSON summary.
+/// Usage: GPUVISTA_TEST_PG_URL=postgres://user:pass@host:5432/db gpuvista-pgspike
+namespace gpuvista.pgspike
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct InfoRow {
+    pub u: str
+    pub d: str
+    pub v: str
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct IdRow {
+    pub id: i64
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CountRow {
+    pub n: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SpikeOut {
+    pub ok: bool
+    pub user: str
+    pub db: str
+    pub server_version: str
+    pub inserted_id: i64
+    pub count: i64
+    pub check_value: str
+}
+
+pub fn main() -> u8 {
+    provide { tls.Unaudited, crypto.Unaudited, http.Client.Host } {
+        let url = std.sys.Env.var_non_empty("GPUVISTA_TEST_PG_URL") ?? ""
+        if url.len() == 0u64 {
+            std.sys.Stdio.eprintln("GPUVISTA_TEST_PG_URL is required")
+            return 2
+        }
+        let pool = sql.pg.Pool.open_url(url) catch {
+            _ => {
+                std.sys.Stdio.eprintln("pgspike: pool open failed")
+                return 1
+            }
+        }
+        defer pool.close()
+        provide { crypto.Unaudited, sql.pg.Pooled(pool) } {
+            let code: u8 = try {
+                let info = sql.query_one<InfoRow>("SELECT current_user::text AS u, current_database()::text AS d, current_setting('server_version')::text AS v", [])?
+                let _ = sql.exec("DROP TABLE IF EXISTS gpuvista_pg_spike", [])?
+                let _ = sql.exec("CREATE TABLE gpuvista_pg_spike (id integer PRIMARY KEY, note text NOT NULL)", [])?
+                let ins = sql.returning_one<IdRow>("INSERT INTO gpuvista_pg_spike(id, note) VALUES (?, ?) RETURNING id", [sql.int(1), sql.text("hello")])?
+                let _ = sql.exec("UPDATE gpuvista_pg_spike SET note = ? WHERE id = ?", [sql.text("updated"), sql.int(1)])?
+                let cnt = sql.query_one<CountRow>("SELECT COUNT(*)::bigint AS n FROM gpuvista_pg_spike", [])?
+                let note = sql.query_one<InfoRow>("SELECT note::text AS u, current_database()::text AS d, current_setting('server_version')::text AS v FROM gpuvista_pg_spike WHERE id = ?", [sql.int(1)])?
+                // rolled-back transaction check
+                let tx: u64 = sql.Db.begin(.Deferred)?
+                provide { sql.InTx(tx) } {
+                    let _ = sql.exec("INSERT INTO gpuvista_pg_spike(id, note) VALUES (?, ?)", [sql.int(2), sql.text("rollback-me")])?
+                    let _ = sql.exec("UPDATE gpuvista_pg_spike SET note = ? WHERE id = ?", [sql.text("rolled"), sql.int(1)])?
+                }
+                sql.Db.rollback(tx)?
+                let cnt2 = sql.query_one<CountRow>("SELECT COUNT(*)::bigint AS n FROM gpuvista_pg_spike", [])?
+                if cnt2.n != 1 {
+                    fail sql.Error.Constraint
+                }
+                let _ = sql.exec("DROP TABLE gpuvista_pg_spike", [])?
+                let out = SpikeOut {
+                    ok: true,
+                    user: info.u.clone(),
+                    db: info.d.clone(),
+                    server_version: info.v.clone(),
+                    inserted_id: ins.id,
+                    count: cnt.n,
+                    check_value: note.u.clone(),
+                }
+                std.sys.Stdio.write_out("${std.json.encode(out)}\n")?
+                0
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("pgspike: operation failed (check GPUVISTA_TEST_PG_URL and privileges)")
+                    1u8
+                }
+            }
+            code
+        }
+    }
+}

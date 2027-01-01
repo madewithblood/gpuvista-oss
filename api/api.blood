@@ -1,0 +1,735 @@
+/// GPUVista core read-only REST API (Milestone 1).
+namespace gpuvista.api
+
+pub enum ApiError {
+    Db
+    NotFound
+}
+
+impl http.Status for ApiError {
+    fn status(e: Self) -> u16 {
+        match e {
+            ApiError.Db => 500u16,
+            ApiError.NotFound => 404u16,
+        }
+    }
+}
+
+priv fn db_val<T>(move r: Result<T, sql.Error>) -> T fails { ApiError } {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => fail ApiError.Db,
+    }
+}
+
+priv fn text_opt(v: Option<str>) -> sql.Val {
+    let r: sql.Val = match v { .Some(x) => sql.text(x), .None => sql.null() }
+    r
+}
+
+priv fn parse_opt_f64(v: Option<str>) -> Option<f64> {
+    match v {
+        .Some(s) => {
+            let f = std.num.parse_f64(s) catch { _ => return Option<f64>.None }
+            Option<f64>.Some(f)
+        }
+        .None => Option<f64>.None,
+    }
+}
+
+priv fn limit_i64(v: Option<u64>, default_v: u64, max_v: u64) -> i64 {
+    match v {
+        .Some(x) => if x > max_v { max_v.to_i64() } else { x.to_i64() },
+        .None => default_v.to_i64(),
+    }
+}
+
+priv fn offset_i64(v: Option<u64>, max_v: u64) -> i64 {
+    match v {
+        .Some(x) => if x > max_v { max_v.to_i64() } else { x.to_i64() },
+        .None => 0,
+    }
+}
+
+priv fn parse_movers_days(v: Option<str>) -> i64 {
+    match v {
+        .Some(s) => {
+            let n = std.num.parse_i64(s.trim()) catch { _ => return 7 }
+            if n <= 0 { 7 } else if n > 365 { 365 } else { n }
+        }
+        .None => 7,
+    }
+}
+
+priv fn range_days(range: Option<str>) -> i64 {
+    match range {
+        .Some(r) => {
+            if r.eq("3m") { 90 }
+            else if r.eq("6m") { 180 }
+            else if r.eq("12m") { 365 }
+            else if r.eq("all") { 5000 }
+            else { 90 }
+        }
+        .None => 90,
+    }
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct GpuModelJson {
+    pub model_key: str,
+    pub vendor: str,
+    pub marketing_name: str,
+    pub architecture: str,
+    pub release_year: Option<i64>,
+    pub memory_per_gpu_gb: Option<i64>,
+    pub memory_type: str,
+    pub memory_bandwidth_gbs: Option<i64>,
+    pub tdp_watts: Option<i64>,
+    pub form_factor: str,
+    pub gpu_class: str,
+    pub use_cases: str,
+    pub summary: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchJson {
+    pub query: str,
+    pub gpus: Vec<gpuvista.store.GpuSummaryRow>,
+    pub providers: Vec<gpuvista.store.ProviderSummaryRow>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MarketOverviewJson {
+    pub as_of: Option<str>,
+    pub index_median_usd_h: Option<f64>,
+    pub gpus_tracked: i64,
+    pub offers_tracked: i64,
+    pub providers_reporting: i64,
+    pub movers_7d: Vec<gpuvista.store.MoverRow>,
+    pub movers_30d: Vec<gpuvista.store.MoverRow>,
+    pub insufficient_history: bool,
+    pub note: str,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct DatacenterJson {
+    pub id: i64,
+    pub dc_code: str,
+    pub country_code: Option<str>,
+    pub region_label: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HealthJson {
+    pub ok: bool,
+    pub service: str,
+    pub version: str,
+    pub providers: i64,
+    pub gpu_models: i64,
+    pub offers: i64,
+    pub scheduler_ok: bool,
+    pub scheduler_last_tick_at: Option<str>,
+    pub scheduler_last_ok_at: Option<str>,
+    pub scheduler_last_error: Option<str>,
+    pub scheduler_ticks: i64,
+    pub scheduler_last_due: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SchedulerHealthJson {
+    pub ok: bool,
+    pub last_tick_at: Option<str>,
+    pub last_ok_at: Option<str>,
+    pub last_error: Option<str>,
+    pub ticks: i64,
+    pub last_due: i64,
+    pub last_ok_count: i64,
+    pub last_error_count: i64,
+    pub heartbeat_mins: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MedianJson {
+    pub gpu_model_key: str,
+    pub median_usd_h: Option<f64>,
+    pub providers: i64,
+    pub offers: i64,
+}
+
+priv fn opt_setting(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let raw = gpuvista.store.setting_text(key, "")?
+    if raw.len() == 0u64 { Option<str>.None } else { Option<str>.Some(raw) }
+}
+
+priv fn scheduler_health_data() -> SchedulerHealthJson needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let last_tick = opt_setting("scheduler_last_tick_at")?
+    let last_ok_at = opt_setting("scheduler_last_ok_at")?
+    let last_error = opt_setting("scheduler_last_error")?
+    let ticks_raw = gpuvista.store.setting_text("scheduler_tick_count", "0")?
+    let ticks = std.num.parse_i64(ticks_raw) catch { _ => 0i64 }
+    let due_raw = gpuvista.store.setting_text("scheduler_last_due", "0")?
+    let due = std.num.parse_i64(due_raw) catch { _ => 0i64 }
+    let ok_raw = gpuvista.store.setting_text("scheduler_last_ok", "0")?
+    let ok_count = std.num.parse_i64(ok_raw) catch { _ => 0i64 }
+    let err_raw = gpuvista.store.setting_text("scheduler_last_errors", "0")?
+    let err_count = std.num.parse_i64(err_raw) catch { _ => 0i64 }
+    let hb_raw = gpuvista.store.setting_text("scheduler_heartbeat_mins", "10")?
+    let heartbeat = std.num.parse_i64(hb_raw) catch { _ => 10i64 }
+    let hb: i64 = if heartbeat <= 0 { 10 } else { heartbeat }
+    let fresh = false
+    match last_tick {
+        .Some(raw) => {
+            let ts_opt: Option<std.time.Timestamp> = try {
+                Option<std.time.Timestamp>.Some(std.time.parse_rfc3339(raw)?)
+            } catch {
+                _ => Option<std.time.Timestamp>.None,
+            }
+            match ts_opt {
+                .Some(ts) => {
+                    let age = std.sys.Clock.wall().ns - ts.ns
+                    if age >= 0 && age <= hb * 60i64 * 1_000_000_000i64 { fresh = true }
+                }
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+    SchedulerHealthJson { ok: fresh, last_tick_at: last_tick, last_ok_at, last_error, ticks, last_due: due, last_ok_count: ok_count, last_error_count: err_count, heartbeat_mins: hb }
+}
+
+
+priv fn scheduler_health_response() -> http.Response needs { sql.Db, std.sys.Clock } fails { ApiError } {
+    let sched = db_val(try scheduler_health_data())?
+    if sched.ok {
+        http.Response.json(200, sched)
+    } else {
+        http.Response.json(503, sched)
+    }
+}
+
+priv fn metrics_text() -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let sched = scheduler_health_data()?
+    let providers = gpuvista.store.count_providers()?
+    let gpu_models = gpuvista.store.count_gpu_models()?
+    let offers = gpuvista.store.count_offers()?
+    let live = gpuvista.store.count_live_offers()?
+    let ts_secs: i64 = match sched.last_tick_at {
+        .Some(raw) => {
+            let ts_opt: Option<std.time.Timestamp> = try {
+                Option<std.time.Timestamp>.Some(std.time.parse_rfc3339(raw)?)
+            } catch {
+                _ => Option<std.time.Timestamp>.None,
+            }
+            match ts_opt { .Some(ts) => ts.ns / 1_000_000_000i64, .None => 0i64 }
+        }
+        .None => 0i64,
+    }
+    let sched_ok: i64 = if sched.ok { 1 } else { 0 }
+    let out = "# HELP gpuvista_up Service liveness (always 1 when served)\n# TYPE gpuvista_up gauge\ngpuvista_up 1\n# HELP gpuvista_build_info Build version label\n# TYPE gpuvista_build_info gauge\ngpuvista_build_info{version=\"0.2.0\"} 1\n"
+    out.push("# TYPE gpuvista_providers gauge\ngpuvista_providers ${providers}\n")
+    out.push("# TYPE gpuvista_gpu_models gauge\ngpuvista_gpu_models ${gpu_models}\n")
+    out.push("# TYPE gpuvista_offers_total gauge\ngpuvista_offers_total ${offers}\n")
+    out.push("# TYPE gpuvista_offers_live gauge\ngpuvista_offers_live ${live}\n")
+    out.push("# TYPE gpuvista_scheduler_ticks counter\ngpuvista_scheduler_ticks ${sched.ticks}\n")
+    out.push("# TYPE gpuvista_scheduler_ok gauge\ngpuvista_scheduler_ok ${sched_ok}\n")
+    out.push("# TYPE gpuvista_scheduler_last_tick_seconds gauge\ngpuvista_scheduler_last_tick_seconds ${ts_secs}\n")
+    out.push("# TYPE gpuvista_scheduler_last_due gauge\ngpuvista_scheduler_last_due ${sched.last_due}\n")
+    out.push("# TYPE gpuvista_scheduler_last_errors gauge\ngpuvista_scheduler_last_errors ${sched.last_error_count}\n")
+    let dur_raw = gpuvista.store.setting_text("scheduler_last_duration_ms", "0")?
+    let dur_ms = std.num.parse_i64(dur_raw) catch { _ => 0i64 }
+    out.push("# TYPE gpuvista_scheduler_last_duration_ms gauge\ngpuvista_scheduler_last_duration_ms ${dur_ms}\n")
+    let lease_rem: i64 = 0
+    match gpuvista.store.scheduler_lease_status()? {
+        .Some(l) => match l.remaining_secs { .Some(v) => if v > 0 { lease_rem = v }, .None => () },
+        .None => (),
+    }
+    out.push("# TYPE gpuvista_scheduler_lease_remaining_seconds gauge\ngpuvista_scheduler_lease_remaining_seconds ${lease_rem}\n")
+    let due_jobs = gpuvista.store.count_fetch_jobs_due()?
+    out.push("# TYPE gpuvista_fetch_jobs_due gauge\ngpuvista_fetch_jobs_due ${due_jobs}\n")
+    let fx_n = gpuvista.store.fx_rate_count()?
+    out.push("# TYPE gpuvista_fx_rates gauge\ngpuvista_fx_rates ${fx_n}\n")
+    let pm = gpuvista.store.provider_metrics()?
+    out.push("# TYPE gpuvista_provider_last_run_ok gauge\n")
+    out.push("# TYPE gpuvista_provider_last_http_status gauge\n")
+    out.push("# TYPE gpuvista_provider_last_run_rows gauge\n")
+    out.push("# TYPE gpuvista_provider_last_run_duration_ms gauge\n")
+    out.push("# TYPE gpuvista_provider_last_success_timestamp_seconds gauge\n")
+    out.push("# TYPE gpuvista_provider_consecutive_zero_cycles gauge\n")
+    for m in pm {
+        let ok_v: i64 = match m.last_run_status { .Some(st) => if st.eq("ok") || st.eq("empty") { 1 } else { 0 }, .None => 0 }
+        let hs: i64 = match m.last_run_http_status { .Some(v) => v, .None => match m.last_http_status { .Some(v) => v, .None => 0 } }
+        let rows_v: i64 = match m.last_run_rows { .Some(v) => v, .None => 0 }
+        let dur_v: i64 = match m.last_run_duration_ms { .Some(v) => v, .None => 0 }
+        let succ_secs: i64 = match m.last_success_at {
+            .Some(raw) => {
+                let parsed: Option<std.time.Timestamp> = try { .Some(std.time.parse_rfc3339(raw)?) } catch { _ => .None }
+                match parsed { .Some(ts) => ts.ns / 1_000_000_000i64, .None => 0i64 }
+            }
+            .None => 0i64,
+        }
+        let slug = m.slug.clone()
+        out.push("gpuvista_provider_last_run_ok{slug=\"${slug}\"} ${ok_v}\n")
+        out.push("gpuvista_provider_last_http_status{slug=\"${slug}\"} ${hs}\n")
+        out.push("gpuvista_provider_last_run_rows{slug=\"${slug}\"} ${rows_v}\n")
+        out.push("gpuvista_provider_last_run_duration_ms{slug=\"${slug}\"} ${dur_v}\n")
+        out.push("gpuvista_provider_last_success_timestamp_seconds{slug=\"${slug}\"} ${succ_secs}\n")
+        out.push("gpuvista_provider_consecutive_zero_cycles{slug=\"${slug}\"} ${m.consecutive_zero_cycles}\n")
+    }
+    out
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LiveJson {
+    pub ok: bool,
+    pub service: str,
+    pub version: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReadyJson {
+    pub ok: bool,
+    pub db: bool,
+    pub schema_version: i64,
+    pub expected_schema_version: i64,
+    pub offers: i64,
+}
+
+@derive(http.Api)
+service GpuApi {
+    @http.get(path: "/v1/health", public: true)
+    fn health() -> HealthJson fails { ApiError }
+
+    @http.get(path: "/v1/health/scheduler", public: true)
+    fn scheduler_health() -> http.Response fails { ApiError }
+
+    @http.get(path: "/health/live", public: true)
+    fn health_live() -> http.Response fails { ApiError }
+
+    @http.get(path: "/health/ready", public: true)
+    fn health_ready() -> http.Response fails { ApiError }
+
+    @http.get(path: "/health/scheduler", public: true)
+    fn health_scheduler() -> http.Response fails { ApiError }
+
+    @http.get(path: "/metrics", public: true)
+    fn metrics() -> http.Response fails { ApiError }
+
+    @http.get(path: "/v1/gpu-models", public: true)
+    fn gpu_models() -> Vec<GpuModelJson> fails { ApiError }
+
+    @http.get(path: "/v1/gpu-models/{key}", public: true)
+    fn gpu_model(key: str) -> GpuModelJson fails { ApiError }
+
+    @http.get(path: "/v1/gpu-summaries", public: true)
+    fn gpu_summaries(q: Option<str>, gpu_class: Option<str>, vendor: Option<str>, memory_min: Option<u64>, provider: Option<str>, country: Option<str>, max_price: Option<str>, in_stock: Option<str>, sort: Option<str>, limit: Option<u64>, offset: Option<u64>) -> Vec<gpuvista.store.GpuSummaryRow> fails { ApiError }
+
+    @http.get(path: "/v1/providers", public: true)
+    fn providers(q: Option<str>, country: Option<str>, provider_type: Option<str>, api_kind: Option<str>, sort: Option<str>, limit: Option<u64>, offset: Option<u64>) -> Vec<gpuvista.store.ProviderSummaryRow> fails { ApiError }
+
+    @http.get(path: "/v1/providers/{slug}", public: true)
+    fn provider(slug: str) -> gpuvista.store.ProviderSummaryRow fails { ApiError }
+
+    @http.get(path: "/v1/offers", public: true)
+    fn offers(gpu: Option<str>, provider: Option<str>, billing: Option<str>, in_stock: Option<bool>, min_price: Option<str>, max_price: Option<str>, country: Option<str>, available_mode: Option<str>, sort: Option<str>, limit: Option<u64>, offset: Option<u64>) -> Vec<gpuvista.store.OfferListRow> fails { ApiError }
+
+    @http.get(path: "/v1/offers/{id}", public: true)
+    fn offer(id: i64) -> gpuvista.store.OfferDetailRow fails { ApiError }
+
+    @http.get(path: "/v1/gpu-medians", public: true)
+    fn medians() -> Vec<MedianJson> fails { ApiError }
+
+    @http.get(path: "/v1/gpus/coverage", public: true)
+    fn coverage() -> Vec<gpuvista.store.CoverageRow> fails { ApiError }
+
+    @http.get(path: "/v1/history", public: true)
+    fn history(gpu: str, limit: Option<u64>) -> Vec<gpuvista.store.HistoryRow> fails { ApiError }
+
+    @http.get(path: "/v1/gpu-history", public: true)
+    fn gpu_history(gpu: str, range: Option<str>) -> Vec<gpuvista.store.DailySnapshotRow> fails { ApiError }
+
+    @http.get(path: "/v1/market/overview", public: true)
+    fn market_overview() -> MarketOverviewJson fails { ApiError }
+
+    @http.get(path: "/v1/search", public: true)
+    fn search(q: str, limit: Option<u64>) -> SearchJson fails { ApiError }
+
+    @http.get(path: "/v1/datacenters", public: true)
+    fn datacenters() -> Vec<DatacenterJson> fails { ApiError }
+
+    @http.get(path: "/", public: true)
+    fn home() -> http.Response fails { ApiError }
+
+    @http.get(path: "/gpus", public: true)
+    fn gpus_page(q: Option<str>, gpu_class: Option<str>, vendor: Option<str>, memory_min: Option<str>, provider: Option<str>, max_price: Option<str>, in_stock: Option<str>, country: Option<str>, sort: Option<str>, page: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/gpus/{key}", public: true)
+    fn gpu_page(key: str, billing: Option<str>, available_mode: Option<str>, country: Option<str>, sort: Option<str>, range: Option<str>, page: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/providers", public: true)
+    fn providers_page(q: Option<str>, country: Option<str>, provider_type: Option<str>, api_kind: Option<str>, sort: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/providers/{slug}", public: true)
+    fn provider_page(slug: str, page: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/compare", public: true)
+    fn compare_page(gpus: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/calculator", public: true)
+    fn calculator_page(gpu: Option<str>, count: Option<str>, hours: Option<str>, days: Option<str>, billing: Option<str>, provider: Option<str>, tab: Option<str>, buy_price: Option<str>, kwh: Option<str>, years: Option<str>, residual: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/market", public: true)
+    fn market_page(gpu: Option<str>, range: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/market/weekly", public: true)
+    fn market_weekly_page() -> http.Response fails { ApiError }
+
+    @http.get(path: "/exports/movers.csv", public: true)
+    fn movers_csv(days: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/exports/movers.svg", public: true)
+    fn movers_svg(days: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/exports/gpu-history.csv", public: true)
+    fn gpu_history_csv(gpu: str, range: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/deals", public: true)
+    fn deals_page(page: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/clusters", public: true)
+    fn clusters_page(page: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/best-cloud-gpu", public: true)
+    fn best_page() -> http.Response fails { ApiError }
+
+    @http.get(path: "/search", public: true)
+    fn search_page(q: Option<str>, page: Option<str>) -> http.Response fails { ApiError }
+
+    @http.get(path: "/methodology", public: true)
+    fn methodology_page() -> http.Response fails { ApiError }
+
+    @http.get(path: "/og.png", public: true)
+    fn og_png() -> http.Response fails { ApiError }
+
+    @http.get(path: "/static/favicon.svg", public: true)
+    fn favicon() -> http.Response fails { ApiError }
+
+    @http.get(path: "/static/fonts/{file}", public: true)
+    fn font_file(file: str) -> http.Response fails { ApiError }
+
+    @http.get(path: "/sitemap.xml", public: true)
+    fn sitemap() -> http.Response fails { ApiError }
+
+    @http.get(path: "/robots.txt", public: true)
+    fn robots() -> http.Response fails { ApiError }
+
+    @http.get(path: "/llms.txt", public: true)
+    fn llms() -> http.Response fails { ApiError }
+}
+
+pub layer GpuApi.Live: GpuApi needs { sql.Db, std.sys.Clock } {
+    fn health() -> HealthJson fails { ApiError } {
+        let providers = db_val(try gpuvista.store.count_providers())?
+        let gpu_models = db_val(try gpuvista.store.count_gpu_models())?
+        let offers = db_val(try gpuvista.store.count_offers())?
+        let sched = db_val(try scheduler_health_data())?
+        HealthJson {
+            ok: true, service: "gpuvista", version: "0.2.0", providers, gpu_models, offers,
+            scheduler_ok: sched.ok, scheduler_last_tick_at: sched.last_tick_at, scheduler_last_ok_at: sched.last_ok_at,
+            scheduler_last_error: sched.last_error, scheduler_ticks: sched.ticks, scheduler_last_due: sched.last_due,
+        }
+    }
+
+    fn scheduler_health() -> http.Response fails { ApiError } {
+        let sched = db_val(try scheduler_health_data())?
+        if sched.ok {
+            http.Response.json(200, sched)
+        } else {
+            http.Response.json(503, sched)
+        }
+    }
+
+    fn health_live() -> http.Response fails { ApiError } {
+        http.Response.json(200, LiveJson { ok: true, service: "gpuvista", version: "0.2.0" })
+    }
+
+    fn health_ready() -> http.Response fails { ApiError } {
+        let db_ok = true
+        let sv: i64 = 0
+        let offers: i64 = 0
+        let sv_res: Result<i64, sql.Error> = try gpuvista.store.applied_schema_version()
+        match sv_res {
+            .Ok(v) => { sv = v }
+            .Err(_) => { db_ok = false }
+        }
+        let offers_res: Result<i64, sql.Error> = try gpuvista.store.count_offers()
+        match offers_res {
+            .Ok(v) => { offers = v }
+            .Err(_) => { db_ok = false }
+        }
+        let ok = db_ok && sv == gpuvista.store.SCHEMA_VERSION
+        let body = ReadyJson { ok, db: db_ok, schema_version: sv, expected_schema_version: gpuvista.store.SCHEMA_VERSION, offers }
+        if ok {
+            http.Response.json(200, body)
+        } else {
+            http.Response.json(503, body)
+        }
+    }
+
+    fn health_scheduler() -> http.Response fails { ApiError } {
+        scheduler_health_response()?
+    }
+
+    fn metrics() -> http.Response fails { ApiError } {
+        txt_response("text/plain; version=0.0.4; charset=utf-8", db_val(try metrics_text())?)
+    }
+
+    fn gpu_models() -> Vec<GpuModelJson> fails { ApiError } {
+        let q = "SELECT model_key, vendor, marketing_name, architecture, release_year, memory_per_gpu_gb, memory_type, memory_bandwidth_gbs, tdp_watts, form_factor, gpu_class, use_cases, summary FROM gpu_models ORDER BY model_key"
+        db_val(try sql.query_as<GpuModelJson>(q, []))?
+    }
+
+    fn gpu_model(key: str) -> GpuModelJson fails { ApiError } {
+        let q = "SELECT model_key, vendor, marketing_name, architecture, release_year, memory_per_gpu_gb, memory_type, memory_bandwidth_gbs, tdp_watts, form_factor, gpu_class, use_cases, summary FROM gpu_models WHERE model_key = ?"
+        let found = db_val(try sql.query_opt<GpuModelJson>(q, [sql.text(key)]))?
+        match found {
+            .Some(m) => m,
+            .None => fail ApiError.NotFound,
+        }
+    }
+
+    fn gpu_summaries(q: Option<str>, gpu_class: Option<str>, vendor: Option<str>, memory_min: Option<u64>, provider: Option<str>, country: Option<str>, max_price: Option<str>, in_stock: Option<str>, sort: Option<str>, limit: Option<u64>, offset: Option<u64>) -> Vec<gpuvista.store.GpuSummaryRow> fails { ApiError } {
+        let lim = limit_i64(limit, 100, 500)
+        let off = offset_i64(offset, 1000000)
+        let mem: Option<i64> = match memory_min {
+            .Some(v) => if v > 100000u64 { Option<i64>.Some(100000) } else { Option<i64>.Some(v.to_i64()) },
+            .None => Option<i64>.None,
+        }
+        let max_p = parse_opt_f64(max_price)
+        let stock = match in_stock {
+            .Some(s) => { let t = std.text.ascii_lower_str(s.trim()); t.eq("1") || t.eq("true") || t.eq("on") || t.eq("yes") }
+            .None => false,
+        }
+        db_val(try gpuvista.store.gpu_summaries_filtered(q, gpu_class, vendor, mem, provider, country, max_p, stock, sort, lim, off))?
+    }
+
+    fn providers(q: Option<str>, country: Option<str>, provider_type: Option<str>, api_kind: Option<str>, sort: Option<str>, limit: Option<u64>, offset: Option<u64>) -> Vec<gpuvista.store.ProviderSummaryRow> fails { ApiError } {
+        let lim = limit_i64(limit, 100, 500)
+        let off = offset_i64(offset, 1000000)
+        db_val(try gpuvista.store.provider_summaries(q, country, provider_type, api_kind, sort, lim, off))?
+    }
+
+    fn provider(slug: str) -> gpuvista.store.ProviderSummaryRow fails { ApiError } {
+        let found = db_val(try gpuvista.store.provider_summary_by_slug(slug))?
+        match found {
+            .Some(p) => p,
+            .None => fail ApiError.NotFound,
+        }
+    }
+
+    fn offers(gpu: Option<str>, provider: Option<str>, billing: Option<str>, in_stock: Option<bool>, min_price: Option<str>, max_price: Option<str>, country: Option<str>, available_mode: Option<str>, sort: Option<str>, limit: Option<u64>, offset: Option<u64>) -> Vec<gpuvista.store.OfferListRow> fails { ApiError } {
+        let lim = limit_i64(limit, 100, 500)
+        let off = offset_i64(offset, 1000000)
+        let min_p = parse_opt_f64(min_price)
+        let max_p = parse_opt_f64(max_price)
+        db_val(try gpuvista.store.list_offers_filtered(gpu, provider, billing, in_stock, available_mode, min_p, max_p, country, sort, lim, off))?
+    }
+
+    fn offer(id: i64) -> gpuvista.store.OfferDetailRow fails { ApiError } {
+        let found = db_val(try gpuvista.store.offer_detail(id))?
+        match found {
+            .Some(o) => o,
+            .None => fail ApiError.NotFound,
+        }
+    }
+
+    fn medians() -> Vec<MedianJson> fails { ApiError } {
+        let keys = db_val(try gpuvista.store.gpu_model_keys())?
+        let out: Vec<MedianJson> = []
+        for k in keys {
+            let pairs = db_val(try gpuvista.store.model_price_pairs(k.model_key))?
+            let samples: Vec<(i64, f64)> = []
+            let pids: Vec<i64> = []
+            for p in pairs {
+                samples.push((p.provider_id, p.per_gpu_usd_h))
+                let seen = false
+                for pi in pids {
+                    if pi == p.provider_id { seen = true; break }
+                }
+                if !seen { pids.push(p.provider_id) }
+            }
+            let n_offers = samples.len().to_i64()
+            let n_providers = pids.len().to_i64()
+            let med = gpuvista.domain.two_stage_median(samples)
+            out.push(MedianJson { gpu_model_key: k.model_key.clone(), median_usd_h: med, providers: n_providers, offers: n_offers })
+        }
+        out
+    }
+
+    fn coverage() -> Vec<gpuvista.store.CoverageRow> fails { ApiError } {
+        db_val(try gpuvista.store.coverage_rows())?
+    }
+
+    fn history(gpu: str, limit: Option<u64>) -> Vec<gpuvista.store.HistoryRow> fails { ApiError } {
+        let lim: i64 = match limit { .Some(v) => if v > 5000u64 { 5000 } else { v.to_i64() }, .None => 500 }
+        db_val(try gpuvista.store.history_rows(gpu, lim))?
+    }
+
+    fn gpu_history(gpu: str, range: Option<str>) -> Vec<gpuvista.store.DailySnapshotRow> fails { ApiError } {
+        let days = range_days(range)
+        db_val(try gpuvista.store.snapshot_rows(gpu, days))?
+    }
+
+    fn market_overview() -> MarketOverviewJson fails { ApiError } {
+        let latest = db_val(try gpuvista.store.latest_snapshots())?
+        let counts = db_val(try gpuvista.store.market_counts())?
+        let as_of: Option<str> = .None
+        let medians: Vec<f64> = []
+        for s in latest {
+            match as_of {
+                .Some(d) => if s.day > d { as_of = .Some(s.day.clone()) },
+                .None => as_of = .Some(s.day.clone()),
+            }
+            if s.median_usd_h is .Some(m) { medians.push(m) }
+        }
+        let index_median = gpuvista.domain.median_f64(mut medians)
+        let movers_7d = db_val(try gpuvista.store.market_movers(7, 10))?
+        let movers_30d = db_val(try gpuvista.store.market_movers(30, 10))?
+        let insufficient = movers_7d.len() == 0 && movers_30d.len() == 0
+        MarketOverviewJson {
+            as_of,
+            index_median_usd_h: index_median,
+            gpus_tracked: counts.gpus_tracked,
+            offers_tracked: counts.offers_tracked,
+            providers_reporting: counts.providers_reporting,
+            movers_7d,
+            movers_30d,
+            insufficient_history: insufficient,
+            note: "Median listed price index across tracked GPU models (equal weight per GPU). Movers compare the latest daily snapshot with the last snapshot on or before N days earlier.",
+        }
+    }
+
+    fn search(q: str, limit: Option<u64>) -> SearchJson fails { ApiError } {
+        let query = q.trim().clone()
+        if query.len() == 0 {
+            return SearchJson { query, gpus: [], providers: [] }
+        }
+        let lim = limit_i64(limit, 5, 20)
+        let gpus = db_val(try gpuvista.store.gpu_summaries(.Some(query.clone()), .None, .None, .None, .None, .Some("offers_desc"), lim, 0))?
+        let providers = db_val(try gpuvista.store.provider_summaries(.Some(query.clone()), .None, .None, .None, .Some("name"), lim, 0))?
+        SearchJson { query, gpus, providers }
+    }
+
+    fn datacenters() -> Vec<DatacenterJson> fails { ApiError } {
+        let q = "SELECT id, dc_code, country_code, region_label FROM datacenters ORDER BY dc_code"
+        db_val(try sql.query_as<DatacenterJson>(q, []))?
+    }
+
+    fn home() -> http.Response fails { ApiError } {
+        html_response(db_val(try render_home())?)
+    }
+
+    fn gpus_page(q: Option<str>, gpu_class: Option<str>, vendor: Option<str>, memory_min: Option<str>, provider: Option<str>, max_price: Option<str>, in_stock: Option<str>, country: Option<str>, sort: Option<str>, page: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_gpus(q, gpu_class, vendor, memory_min, provider, max_price, in_stock, country, sort, page))?)
+    }
+
+    fn gpu_page(key: str, billing: Option<str>, available_mode: Option<str>, country: Option<str>, sort: Option<str>, range: Option<str>, page: Option<str>) -> http.Response fails { ApiError } {
+        let out = db_val(try render_gpu_detail(key, billing, available_mode, country, sort, range, page))?
+        match out {
+            .Some(h) => html_response(h),
+            .None => fail ApiError.NotFound,
+        }
+    }
+
+    fn providers_page(q: Option<str>, country: Option<str>, provider_type: Option<str>, api_kind: Option<str>, sort: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_providers(q, country, provider_type, api_kind, sort))?)
+    }
+
+    fn provider_page(slug: str, page: Option<str>) -> http.Response fails { ApiError } {
+        let out = db_val(try render_provider(slug, page))?
+        match out {
+            .Some(h) => html_response(h),
+            .None => fail ApiError.NotFound,
+        }
+    }
+
+    fn compare_page(gpus: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_compare(gpus))?)
+    }
+
+    fn calculator_page(gpu: Option<str>, count: Option<str>, hours: Option<str>, days: Option<str>, billing: Option<str>, provider: Option<str>, tab: Option<str>, buy_price: Option<str>, kwh: Option<str>, years: Option<str>, residual: Option<str>) -> http.Response fails { ApiError } {
+        let chosen = match gpu { .Some(g) => g.clone(), .None => "" }
+        match db_val(try render_calculator(gpu, count, hours, days, billing, provider, tab, buy_price, kwh, years, residual))? {
+            .Some(h) => html_response(h),
+            .None => html_response_status(404u16, render_calculator_not_found(chosen)),
+        }
+    }
+
+    fn market_page(gpu: Option<str>, range: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_market(gpu, range))?)
+    }
+
+    fn market_weekly_page() -> http.Response fails { ApiError } {
+        html_response(db_val(try render_market_weekly())?)
+    }
+
+    fn movers_csv(days: Option<str>) -> http.Response fails { ApiError } {
+        let d: i64 = parse_movers_days(days)
+        txt_response("text/csv; charset=utf-8", db_val(try render_movers_csv(d))?)
+    }
+
+    fn movers_svg(days: Option<str>) -> http.Response fails { ApiError } {
+        let d: i64 = parse_movers_days(days)
+        txt_response("image/svg+xml; charset=utf-8", db_val(try render_movers_svg(d))?)
+    }
+
+    fn gpu_history_csv(gpu: str, range: Option<str>) -> http.Response fails { ApiError } {
+        txt_response("text/csv; charset=utf-8", db_val(try render_gpu_history_csv(gpu, range))?)
+    }
+
+    fn deals_page(page: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_deals(page))?)
+    }
+
+    fn clusters_page(page: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_clusters(page))?)
+    }
+
+    fn best_page() -> http.Response fails { ApiError } {
+        html_response(db_val(try render_best())?)
+    }
+
+    fn search_page(q: Option<str>, page: Option<str>) -> http.Response fails { ApiError } {
+        html_response(db_val(try render_search(q, page))?)
+    }
+
+    fn methodology_page() -> http.Response fails { ApiError } {
+        html_response(db_val(try render_methodology())?)
+    }
+
+    fn og_png() -> http.Response fails { ApiError } {
+        og_png_response()
+    }
+
+    fn favicon() -> http.Response fails { ApiError } {
+        favicon_response()
+    }
+
+    fn font_file(file: str) -> http.Response fails { ApiError } {
+        match font_response(file) {
+            .Some(resp) => resp,
+            .None => fail ApiError.NotFound,
+        }
+    }
+
+    fn sitemap() -> http.Response fails { ApiError } {
+        txt_response("application/xml; charset=utf-8", db_val(try render_sitemap())?)
+    }
+
+    fn robots() -> http.Response fails { ApiError } {
+        txt_response("text/plain; charset=utf-8", render_robots())
+    }
+
+    fn llms() -> http.Response fails { ApiError } {
+        txt_response("text/plain; charset=utf-8", render_llms())
+    }
+}

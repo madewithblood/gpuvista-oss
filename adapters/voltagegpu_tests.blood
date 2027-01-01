@@ -1,0 +1,36 @@
+namespace gpuvista.adapters
+
+test "voltagegpu parses JSON fixture" {
+    let raw = std.json.Value.parse(r#"{"gpus":[{"model":"NVIDIA H100 80GB","provider":"massedcompute","pricePerHour":"2.45","vram":"80 GB","available":3,"spotOnly":false},{"model":"RTX 4090","provider":"runpod","pricePerHour":0.55,"vram":"N/A","available":0,"spotOnly":true},{"model":"Mystery","provider":"x","pricePerHour":1.0}]}"#)?
+    let ctx = FetchCtx.new("VoltageGPU", "voltagegpu", "", "")
+    let offers = voltage_parse(raw, ctx)
+    assert offers.len() == 2
+    assert offers[0].sku == "voltage-NVIDIA H100 80GB-massedcompute"
+    assert offers[0].gpu_model_key == .Some("h100-80gb")
+    assert offers[0].config_label == "1x NVIDIA H100 80GB (VoltageGPU)"
+    let .Some(p0) = offers[0].per_gpu_usd_h else { return }
+    assert p0 == 2.45
+    let .Some(t0) = offers[0].total_usd_h else { return }
+    assert t0 == 2.45
+    let .Some(v0) = offers[0].total_vram_gb else { return }
+    assert v0 == 80.0
+    assert offers[0].billing is .OnDemand
+    let .Some(av0) = offers[0].available_bool else { return }
+    assert av0
+    assert offers[0].availability_known
+    assert offers[0].capacity_available == .Some(3u64)
+    assert offers[0].stock_label == .Some("in_stock")
+    assert offers[0].source == "api:voltagegpu"
+    assert offers[1].sku == "voltage-RTX 4090-runpod"
+    assert offers[1].gpu_model_key == .Some("rtx-4090-24gb")
+    let .Some(p1) = offers[1].per_gpu_usd_h else { return }
+    assert p1 == 0.55
+    let .Some(v1) = offers[1].total_vram_gb else { return }
+    assert v1 == 24.0
+    assert offers[1].billing is .Spot
+    let .Some(av1) = offers[1].available_bool else { return }
+    assert !av1
+    assert offers[1].capacity_available == .None
+    assert offers[1].stock_label == .Some("out_of_stock")
+    assert offers[0].raw_json.len() > 10
+}

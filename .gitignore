@@ -1,0 +1,24 @@
+# Build outputs
+target/
+dist/
+*.o
+*.wasm
+gpuvista
+
+# Local SQLite data
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+*.swp
+
+__pycache__/
+*.pyc

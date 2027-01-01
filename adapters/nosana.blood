@@ -1,0 +1,310 @@
+/// Nosana keyless markets — GET https://api.nosana.com/api/markets.
+/// usd_reward_per_hour is the HOST payout, not the customer's price: no documented conversion
+/// exists, so per_gpu_usd_h is left unset and the reward stays in raw_json/extras_json.
+namespace gpuvista.adapters
+
+pub const NOSANA_URL: str = "https://api.nosana.com/api/markets"
+
+priv fn nosana_part(value: str) -> str {
+    let lower = std.text.lower(value)
+    let out = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            if pending && out.len() > 0 { out.push("-") }
+            pending = false
+            out.push(lower[i..i + 1])
+        } else {
+            if out.len() > 0 { pending = true }
+        }
+    }
+    out
+}
+
+priv fn nosana_round2(v: f64) -> f64 {
+    let scaled = v * 100.0
+    let r = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    let t = r.to_i64()
+    let t2: i64 = t
+    let out: f64 = t2.to_f64()
+    out / 100.0
+}
+
+priv fn nosana_vram_for(key: Option<str>, count: u64) -> Option<f64> {
+    match key {
+        .Some(k) => {
+            let parts = k.split("-")
+            if parts.len() == 0 { return .None }
+            let last = parts[parts.len() - 1]
+            if !last.ends_with("gb") || last.len() <= 2 { return .None }
+            let digits = last[0..last.len() - 2]
+            let n = std.num.parse_u64(digits) catch { _ => return .None }
+            .Some(n.to_f64() * count.to_f64())
+        }
+        .None => .None,
+    }
+}
+
+priv fn nosana_num_value(v: std.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(x) => return .Some(x),
+        .None => (),
+    }
+    if v.is_str() {
+        let raw = v.as_str() ?? ""
+        let s = raw.trim()
+        if s.len() == 0 { return .None }
+        let f = std.num.parse_f64(s) catch { _ => return .None }
+        if std.f64.is_finite(f) { return .Some(f) }
+    }
+    .None
+}
+
+priv fn nosana_num_field(item: std.json.Value, key: str) -> Option<f64> {
+    match json_f64(item, key) {
+        .Some(x) => .Some(x),
+        .None => match item.get_view(key) {
+            .Some(v) => nosana_num_value(v),
+            .None => .None,
+        },
+    }
+}
+
+priv fn nosana_pos_value(v: std.json.Value) -> Option<f64> {
+    match nosana_num_value(v) {
+        .Some(x) => if x >= 1.0 { .Some(x) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn nosana_pos_field(item: std.json.Value, key: str) -> Option<f64> {
+    match nosana_num_field(item, key) {
+        .Some(x) => if x >= 1.0 { .Some(x) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn nosana_count_from_obj(src: std.json.Value) -> Option<f64> {
+    for key in ["gpu_count", "gpuCount", "gpus", "gpu_count_per_node"] {
+        let n = nosana_pos_field(src, key)
+        if n.is_some() { return n }
+    }
+    .None
+}
+
+priv fn nosana_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn nosana_is_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn nosana_count_from_slug(slug: str) -> Option<f64> {
+    let n = slug.len()
+    if n < 3 { return .None }
+    for i in 0..n {
+        if slug.byte(i) != 45 { continue }
+        let j = i + 1
+        if j >= n { continue }
+        let end = j
+        for k in j..n {
+            if nosana_is_digit(slug.byte(k)) { end = k + 1 } else { break }
+        }
+        if end == j { continue }
+        if end >= n || slug.byte(end) != 120 { continue }
+        let after = end + 1
+        if after < n && nosana_is_word(slug.byte(after)) { continue }
+        let num_str = slug[j..end]
+        let val = std.num.parse_u64(num_str) catch { _ => return .None }
+        if val >= 1 { return .Some(val.to_f64()) }
+    }
+    .None
+}
+
+priv fn nosana_gpu_count(item: std.json.Value) -> Option<f64> {
+    let direct = nosana_count_from_obj(item)
+    if direct.is_some() { return direct }
+    match item.get_view("metadata") {
+        .Some(meta) => {
+            if meta.is_object() {
+                let n = nosana_count_from_obj(meta)
+                if n.is_some() { return n }
+            }
+            if meta.is_array() {
+                for i in 0..meta.len() {
+                    if meta.at_view(i) is .Some(entry) {
+                        if entry.is_object() {
+                            let k = json_text(entry, "key") ?? ""
+                            if std.text.contains(std.text.lower(k), "gpu") {
+                                match entry.get_view("value") {
+                                    .Some(val) => {
+                                        let v = nosana_pos_value(val)
+                                        if v.is_some() { return v }
+                                    }
+                                    .None => ()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .None => (),
+    }
+    let slug = json_text(item, "slug") ?? ""
+    nosana_count_from_slug(slug)
+}
+
+priv fn nosana_value_text(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        .Bool { value } => if value { "true" } else { "false" },
+        _ => "",
+    }
+}
+
+priv fn nosana_first_num(v: std.json.Value) -> Option<f64> {
+    let raw = nosana_value_text(v)
+    let s = raw.trim()
+    let n = s.len()
+    if n == 0 { return .None }
+    let digits_end = 0
+    for k in 0..n {
+        if nosana_is_digit(s.byte(k)) { digits_end = k + 1 } else { break }
+    }
+    if digits_end == 0 { return .None }
+    let end = digits_end
+    if digits_end < n && s.byte(digits_end) == 46 {
+        let frac_start = digits_end + 1
+        let frac_end = frac_start
+        for k in frac_start..n {
+            if nosana_is_digit(s.byte(k)) { frac_end = k + 1 } else { break }
+        }
+        if frac_end > frac_start { end = frac_end }
+    }
+    let num_str = s[0..end]
+    let val = std.num.parse_f64(num_str) catch { _ => return .None }
+    if std.f64.is_finite(val) { .Some(val) } else { .None }
+}
+
+priv fn nosana_total_vram(item: std.json.Value) -> Option<f64> {
+    match item.get_view("metadata") {
+        .Some(meta) => {
+            if meta.is_array() {
+                for i in 0..meta.len() {
+                    if meta.at_view(i) is .Some(entry) {
+                        if entry.is_object() {
+                            let k = json_text(entry, "key") ?? ""
+                            if std.text.contains(std.text.lower(k), "vram") {
+                                match entry.get_view("value") {
+                                    .Some(v) => return nosana_first_num(v),
+                                    .None => return .None,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .None => (),
+    }
+    .None
+}
+
+priv fn nosana_parse_item(item: std.json.Value, ctx: FetchCtx, idx: u64, mut offers: Vec<gpuvista.domain.Offer>) {
+    if !item.is_object() { return }
+    let slug = json_text(item, "slug") ?? ""
+    let name = json_text(item, "name") ?? ""
+    let key: Option<str> = match gpuvista.domain.gpu_key_for(name) {
+        .Some(k) => .Some(k),
+        .None => gpuvista.domain.gpu_key_for(slug),
+    }
+    let count = gpu_count_or_one(nosana_gpu_count(item))
+
+    let sku_parts: Vec<str> = []
+    sku_parts.push("nosana")
+    let p_slug = nosana_part(slug)
+    if p_slug.len() > 0 { sku_parts.push(p_slug) }
+    let sku = if sku_parts.len() > 0 { std.text.join(sku_parts, "-") } else { "nosana-row-${idx}" }
+
+    let pub_total = nosana_total_vram(item)
+    let pub_val = match pub_total {
+        .Some(t) => t,
+        .None => 0.0,
+    }
+    let has_pub = match pub_total {
+        .Some(t) => t > 0.0,
+        .None => false,
+    }
+    let total_vram: Option<f64> = if has_pub { .Some(pub_val) } else { nosana_vram_for(key.clone(), count) }
+    let mem_gpu: Option<f64> = if has_pub { .Some(nosana_round2(pub_val / count.to_f64())) } else { nosana_vram_for(key.clone(), 1) }
+
+    let config = if name.len() > 0 {
+        name.clone()
+    } else if slug.len() > 0 {
+        slug.clone()
+    } else {
+        sku.clone()
+    }
+    let type_text = json_text(item, "type") ?? ""
+    let stock: Option<str> = if type_text.len() > 0 { .Some(type_text) } else { .None }
+
+    let o = gpuvista.domain.Offer.new(ctx.provider, ctx.slug, sku, config)
+    o.gpu_model_key = key.clone()
+    o.gpu_count = count
+    o.per_gpu_usd_h = .None
+    o.total_usd_h = .None
+    o.currency = "USD"
+    o.billing = .OnDemand
+    o.memory_per_gpu_gb = mem_gpu
+    o.total_vram_gb = total_vram
+    o.stock_label = stock
+    o.available_bool = .None
+    o.availability_known = false
+    o.source = "api:${ctx.slug}"
+    set_raw(mut o, item)
+    offers.push(move o)
+}
+
+priv fn nosana_collect(rows: std.json.Value, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) {
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(item) {
+            nosana_parse_item(item, ctx, i, mut offers)
+        }
+    }
+}
+
+priv fn nosana_try_rows(raw: std.json.Value, key: str, ctx: FetchCtx, mut offers: Vec<gpuvista.domain.Offer>) -> bool {
+    match raw.get_view(key) {
+        .Some(rows) => {
+            if rows.is_array() {
+                nosana_collect(rows, ctx, mut offers)
+                return true
+            }
+        }
+        .None => ()
+    }
+    false
+}
+
+priv fn nosana_parse(raw: std.json.Value, ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> {
+    let offers: Vec<gpuvista.domain.Offer> = []
+    if raw.is_array() {
+        nosana_collect(raw, ctx, mut offers)
+    } else if raw.is_object() {
+        if !nosana_try_rows(raw, "markets", ctx, mut offers) {
+            if !nosana_try_rows(raw, "items", ctx, mut offers) {
+                nosana_try_rows(raw, "results", ctx, mut offers)
+            }
+        }
+    }
+    offers
+}
+
+pub fn nosana_fetch(ctx: FetchCtx) -> Vec<gpuvista.domain.Offer> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { AdapterError } {
+    let raw = get_json_via_curl(NOSANA_URL, [], "nosana")?
+    nosana_parse(raw, ctx)
+}
